@@ -1,0 +1,1385 @@
+
+<!DOCTYPE html>
+
+<html class="no-js" lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width,initial-scale=1" name="viewport"/>
+<meta content="Production-ready DevOps infrastructure boilerplate — Ansible, Docker, GitHub Actions, Infisical, Semaphore, Smallstep CA, WireGuard VPN" name="description"/>
+<link href="https://your-org.github.io/devops-stack/reference/playbook-catalog/" rel="canonical"/>
+<link href="../../guides/ssl-dns/" rel="prev"/>
+<link href="../configuration/" rel="next"/>
+<link href="../../assets/images/favicon.png" rel="icon"/>
+<meta content="mkdocs-1.6.1, mkdocs-material-9.7.6" name="generator"/>
+<title>Playbook Catalog - DevOps Stack</title>
+<link href="../../assets/stylesheets/main.484c7ddc.min.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/palette.ab4e12ef.min.css" rel="stylesheet"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&amp;display=fallback" rel="stylesheet"/>
+<style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+<script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+</head>
+<body data-md-color-accent="indigo" data-md-color-primary="indigo" data-md-color-scheme="default" dir="ltr">
+<input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox"/>
+<input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox"/>
+<label class="md-overlay" for="__drawer"></label>
+<div data-md-component="skip">
+<a class="md-skip" href="#playbook-catalog">
+          Skip to content
+        </a>
+</div>
+<div data-md-component="announce">
+</div>
+<header class="md-header" data-md-component="header">
+<nav aria-label="Header" class="md-header__inner md-grid">
+<a aria-label="DevOps Stack" class="md-header__button md-logo" data-md-component="logo" href="../.." title="DevOps Stack">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"></path></svg>
+</a>
+<label class="md-header__button md-icon" for="__drawer">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"></path></svg>
+</label>
+<div class="md-header__title" data-md-component="header-title">
+<div class="md-header__ellipsis">
+<div class="md-header__topic">
+<span class="md-ellipsis">
+            DevOps Stack
+          </span>
+</div>
+<div class="md-header__topic" data-md-component="header-topic">
+<span class="md-ellipsis">
+            
+              Playbook Catalog
+            
+          </span>
+</div>
+</div>
+</div>
+<form class="md-header__option" data-md-component="palette">
+<input aria-label="Switch to dark mode" class="md-option" data-md-color-accent="indigo" data-md-color-media="(prefers-color-scheme: light)" data-md-color-primary="indigo" data-md-color-scheme="default" id="__palette_0" name="__palette" type="radio"/>
+<label class="md-header__button md-icon" for="__palette_1" hidden="" title="Switch to dark mode">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"></path></svg>
+</label>
+<input aria-label="Switch to light mode" class="md-option" data-md-color-accent="indigo" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-primary="indigo" data-md-color-scheme="slate" id="__palette_1" name="__palette" type="radio"/>
+<label class="md-header__button md-icon" for="__palette_0" hidden="" title="Switch to light mode">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"></path></svg>
+</label>
+</form>
+<script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+<label class="md-header__button md-icon" for="__search">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"></path></svg>
+</label>
+<div class="md-search" data-md-component="search" role="dialog">
+<label class="md-search__overlay" for="__search"></label>
+<div class="md-search__inner" role="search">
+<form class="md-search__form" name="search">
+<input aria-label="Search" autocapitalize="off" autocomplete="off" autocorrect="off" class="md-search__input" data-md-component="search-query" name="query" placeholder="Search" required="" spellcheck="false" type="text"/>
+<label class="md-search__icon md-icon" for="__search">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"></path></svg>
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"></path></svg>
+</label>
+<nav aria-label="Search" class="md-search__options">
+<button aria-label="Clear" class="md-search__icon md-icon" tabindex="-1" title="Clear" type="reset">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path></svg>
+</button>
+</nav>
+<div class="md-search__suggest" data-md-component="search-suggest"></div>
+</form>
+<div class="md-search__output">
+<div class="md-search__scrollwrap" data-md-scrollfix="" tabindex="0">
+<div class="md-search-result" data-md-component="search-result">
+<div class="md-search-result__meta">
+            Initializing search
+          </div>
+<ol class="md-search-result__list" role="presentation"></ol>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="md-header__source">
+<a class="md-source" data-md-component="source" href="https://github.com/your-org/devops-stack" title="Go to repository">
+<div class="md-source__icon md-icon">
+<svg viewbox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"></path></svg>
+</div>
+<div class="md-source__repository">
+    your-org/devops-stack
+  </div>
+</a>
+</div>
+</nav>
+</header>
+<div class="md-container" data-md-component="container">
+<nav aria-label="Tabs" class="md-tabs" data-md-component="tabs">
+<div class="md-grid">
+<ul class="md-tabs__list">
+<li class="md-tabs__item">
+<a class="md-tabs__link" href="../..">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+</li>
+<li class="md-tabs__item">
+<a class="md-tabs__link" href="../../getting-started/quickstart/">
+          
+  
+  
+  Getting Started
+
+        </a>
+</li>
+<li class="md-tabs__item">
+<a class="md-tabs__link" href="../../architecture/overview/">
+          
+  
+  
+  Architecture
+
+        </a>
+</li>
+<li class="md-tabs__item">
+<a class="md-tabs__link" href="../../guides/cicd-pipeline/">
+          
+  
+  
+  Guides
+
+        </a>
+</li>
+<li class="md-tabs__item md-tabs__item--active">
+<a class="md-tabs__link" href="./">
+          
+  
+  
+  Reference
+
+        </a>
+</li>
+</ul>
+</div>
+</nav>
+<main class="md-main" data-md-component="main">
+<div class="md-main__inner md-grid">
+<div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation">
+<div class="md-sidebar__scrollwrap">
+<div class="md-sidebar__inner">
+<nav aria-label="Navigation" class="md-nav md-nav--primary md-nav--lifted" data-md-level="0">
+<label class="md-nav__title" for="__drawer">
+<a aria-label="DevOps Stack" class="md-nav__button md-logo" data-md-component="logo" href="../.." title="DevOps Stack">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"></path></svg>
+</a>
+    DevOps Stack
+  </label>
+<div class="md-nav__source">
+<a class="md-source" data-md-component="source" href="https://github.com/your-org/devops-stack" title="Go to repository">
+<div class="md-source__icon md-icon">
+<svg viewbox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"></path></svg>
+</div>
+<div class="md-source__repository">
+    your-org/devops-stack
+  </div>
+</a>
+</div>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../..">
+<span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_2" type="checkbox"/>
+<label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_2_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_2">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../getting-started/quickstart/">
+<span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../getting-started/prerequisites/">
+<span class="md-ellipsis">
+    
+  
+    Prerequisites
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_3_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_3">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../architecture/overview/">
+<span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../architecture/services/">
+<span class="md-ellipsis">
+    
+  
+    Infrastructure Services
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../architecture/network-security/">
+<span class="md-ellipsis">
+    
+  
+    Network &amp; Security
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../architecture/provider-system-roadmap/">
+<span class="md-ellipsis">
+    
+  
+    Provider System Roadmap
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_4">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/cicd-pipeline/">
+<span class="md-ellipsis">
+    
+  
+    CI/CD Pipeline
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/secrets-management/">
+<span class="md-ellipsis">
+    
+  
+    Secrets Management
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/staging-deployments/">
+<span class="md-ellipsis">
+    
+  
+    Staging Deployments
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/ssh-certificates/">
+<span class="md-ellipsis">
+    
+  
+    SSH Certificates
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/ssl-dns/">
+<span class="md-ellipsis">
+    
+  
+    SSL &amp; DNS
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+<input checked="" class="md-nav__toggle md-toggle" id="__nav_5" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+<span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="true" aria-labelledby="__nav_5_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_5">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item md-nav__item--active">
+<input class="md-nav__toggle md-toggle" id="__toc" type="checkbox"/>
+<label class="md-nav__link md-nav__link--active" for="__toc">
+<span class="md-ellipsis">
+    
+  
+    Playbook Catalog
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<a class="md-nav__link md-nav__link--active" href="./">
+<span class="md-ellipsis">
+    
+  
+    Playbook Catalog
+  
+
+    
+  </span>
+</a>
+<nav aria-label="Table of contents" class="md-nav md-nav--secondary">
+<label class="md-nav__title" for="__toc">
+<span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+<ul class="md-nav__list" data-md-component="toc" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#categories">
+<span class="md-ellipsis">
+      
+        Categories
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#local-playbooks">
+<span class="md-ellipsis">
+      
+        Local Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Local Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#core-stack">
+<span class="md-ellipsis">
+      
+        Core Stack
+      
+    </span>
+</a>
+<nav aria-label="Core Stack" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#deploy-the-stack">
+<span class="md-ellipsis">
+      
+        Deploy the Stack
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#initialize-environment">
+<span class="md-ellipsis">
+      
+        Initialize Environment
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ssl">
+<span class="md-ellipsis">
+      
+        SSL
+      
+    </span>
+</a>
+<nav aria-label="SSL" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#generate-ssl-certificates">
+<span class="md-ellipsis">
+      
+        Generate SSL Certificates
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ssh-keys">
+<span class="md-ellipsis">
+      
+        SSH &amp; Keys
+      
+    </span>
+</a>
+<nav aria-label="SSH &amp; Keys" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#initialize-smallstep-ca">
+<span class="md-ellipsis">
+      
+        Initialize Smallstep CA
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#cli-tools">
+<span class="md-ellipsis">
+      
+        CLI Tools
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-deployment-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Deployment Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Semaphore Deployment Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#deployment">
+<span class="md-ellipsis">
+      
+        Deployment
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#examples">
+<span class="md-ellipsis">
+      
+        Examples
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-diagnostic-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Diagnostic Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Semaphore Diagnostic Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#run-a-diagnostic">
+<span class="md-ellipsis">
+      
+        Run a Diagnostic
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-management-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Management Playbooks
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-provisioning-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Provisioning Playbooks
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ansible-role">
+<span class="md-ellipsis">
+      
+        Ansible Role
+      
+    </span>
+</a>
+<nav aria-label="Ansible Role" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#smallstep-ssh-cert">
+<span class="md-ellipsis">
+      
+        smallstep-ssh-cert
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#inventory-files">
+<span class="md-ellipsis">
+      
+        Inventory Files
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#next-steps">
+<span class="md-ellipsis">
+      
+        Next Steps
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../configuration/">
+<span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+</ul>
+</nav>
+</div>
+</div>
+</div>
+<div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc">
+<div class="md-sidebar__scrollwrap">
+<div class="md-sidebar__inner">
+<nav aria-label="Table of contents" class="md-nav md-nav--secondary">
+<label class="md-nav__title" for="__toc">
+<span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+<ul class="md-nav__list" data-md-component="toc" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#categories">
+<span class="md-ellipsis">
+      
+        Categories
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#local-playbooks">
+<span class="md-ellipsis">
+      
+        Local Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Local Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#core-stack">
+<span class="md-ellipsis">
+      
+        Core Stack
+      
+    </span>
+</a>
+<nav aria-label="Core Stack" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#deploy-the-stack">
+<span class="md-ellipsis">
+      
+        Deploy the Stack
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#initialize-environment">
+<span class="md-ellipsis">
+      
+        Initialize Environment
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ssl">
+<span class="md-ellipsis">
+      
+        SSL
+      
+    </span>
+</a>
+<nav aria-label="SSL" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#generate-ssl-certificates">
+<span class="md-ellipsis">
+      
+        Generate SSL Certificates
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ssh-keys">
+<span class="md-ellipsis">
+      
+        SSH &amp; Keys
+      
+    </span>
+</a>
+<nav aria-label="SSH &amp; Keys" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#initialize-smallstep-ca">
+<span class="md-ellipsis">
+      
+        Initialize Smallstep CA
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#cli-tools">
+<span class="md-ellipsis">
+      
+        CLI Tools
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-deployment-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Deployment Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Semaphore Deployment Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#deployment">
+<span class="md-ellipsis">
+      
+        Deployment
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#examples">
+<span class="md-ellipsis">
+      
+        Examples
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-diagnostic-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Diagnostic Playbooks
+      
+    </span>
+</a>
+<nav aria-label="Semaphore Diagnostic Playbooks" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#run-a-diagnostic">
+<span class="md-ellipsis">
+      
+        Run a Diagnostic
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-management-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Management Playbooks
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#semaphore-provisioning-playbooks">
+<span class="md-ellipsis">
+      
+        Semaphore Provisioning Playbooks
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#ansible-role">
+<span class="md-ellipsis">
+      
+        Ansible Role
+      
+    </span>
+</a>
+<nav aria-label="Ansible Role" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#smallstep-ssh-cert">
+<span class="md-ellipsis">
+      
+        smallstep-ssh-cert
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#inventory-files">
+<span class="md-ellipsis">
+      
+        Inventory Files
+      
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="#next-steps">
+<span class="md-ellipsis">
+      
+        Next Steps
+      
+    </span>
+</a>
+</li>
+</ul>
+</nav>
+</div>
+</div>
+</div>
+<div class="md-content" data-md-component="content">
+<article class="md-content__inner md-typeset">
+<h1 id="playbook-catalog">Playbook Catalog<a class="headerlink" href="#playbook-catalog" title="Permanent link">¶</a></h1>
+<p>Complete reference of all <strong>25 Ansible playbooks</strong> organized by category.</p>
+<hr/>
+<h2 id="categories">Categories<a class="headerlink" href="#categories" title="Permanent link">¶</a></h2>
+<pre class="mermaid"><code>graph LR
+    subgraph "Local Playbooks"
+        L["7 playbooks<br/>Run from your machine"]
+    end
+
+    subgraph "Semaphore Playbooks"
+        D["Deployment (2)"]
+        DG["Diagnostics (7)"]
+        M["Management (5)"]
+        P["Provisioning (2)"]
+        E["Examples (1)"]
+    end
+
+    L --&gt; D
+    L --&gt; DG
+    L --&gt; M
+    L --&gt; P
+
+    style L fill:#4a9eff,stroke:#fff,color:#fff
+    style D fill:#2d6a4f,stroke:#fff,color:#fff
+    style DG fill:#f4a261,stroke:#333,color:#333
+</code></pre>
+<hr/>
+<h2 id="local-playbooks">Local Playbooks<a class="headerlink" href="#local-playbooks" title="Permanent link">¶</a></h2>
+<p>Run from your local machine with <code>ansible-playbook</code>. These manage the DevOps server itself.</p>
+<h3 id="core-stack">Core Stack<a class="headerlink" href="#core-stack" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deploy-devops-stack.yml</code></td>
+<td>Deploy the full Docker Compose stack (all 8 services)</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>initialize-devops-env.yml</code></td>
+<td>Generate <code>/opt/devops-stack/.env</code> with all service credentials</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="deploy-the-stack">Deploy the Stack<a class="headerlink" href="#deploy-the-stack" title="Permanent link">¶</a></h4>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-0-1" id="__codelineno-0-1" name="__codelineno-0-1"></a>ansible-playbook<span class="w"> </span>-i<span class="w"> </span>inventory/devops-servers.yml<span class="w"> </span><span class="se">\</span>
+<a href="#__codelineno-0-2" id="__codelineno-0-2" name="__codelineno-0-2"></a><span class="w">  </span>playbooks/local/deploy-devops-stack.yml
+</code></pre></div>
+<h4 id="initialize-environment">Initialize Environment<a class="headerlink" href="#initialize-environment" title="Permanent link">¶</a></h4>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-1-1" id="__codelineno-1-1" name="__codelineno-1-1"></a>ansible-playbook<span class="w"> </span>-i<span class="w"> </span>inventory/devops-servers.yml<span class="w"> </span><span class="se">\</span>
+<a href="#__codelineno-1-2" id="__codelineno-1-2" name="__codelineno-1-2"></a><span class="w">  </span>playbooks/local/initialize-devops-env.yml
+</code></pre></div>
+<h3 id="ssl">SSL<a class="headerlink" href="#ssl" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setup-letsencrypt-certificates.yml</code></td>
+<td>Generate Let's Encrypt certs via DNS-01/Cloudflare</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="generate-ssl-certificates">Generate SSL Certificates<a class="headerlink" href="#generate-ssl-certificates" title="Permanent link">¶</a></h4>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-2-1" id="__codelineno-2-1" name="__codelineno-2-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">CLOUDFLARE_API_TOKEN</span><span class="o">=</span><span class="s2">"your-token"</span>
+<a href="#__codelineno-2-2" id="__codelineno-2-2" name="__codelineno-2-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">CLOUDFLARE_ZONE_ID</span><span class="o">=</span><span class="s2">"your-zone-id"</span>
+<a href="#__codelineno-2-3" id="__codelineno-2-3" name="__codelineno-2-3"></a>
+<a href="#__codelineno-2-4" id="__codelineno-2-4" name="__codelineno-2-4"></a>ansible-playbook<span class="w"> </span>-i<span class="w"> </span>inventory/devops-servers.yml<span class="w"> </span><span class="se">\</span>
+<a href="#__codelineno-2-5" id="__codelineno-2-5" name="__codelineno-2-5"></a><span class="w">  </span>playbooks/local/setup-letsencrypt-certificates.yml
+</code></pre></div>
+<h3 id="ssh-keys">SSH &amp; Keys<a class="headerlink" href="#ssh-keys" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setup-devops-ssh-keys.yml</code></td>
+<td>Generate Ed25519 key pair, deploy to staging servers</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>initialize-smallstep-ca.yml</code></td>
+<td>Bootstrap Smallstep CA for SSH certificate-based auth</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>install-step-cli.yml</code></td>
+<td>Install Smallstep CLI on DevOps host</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>fix-step-ca-permissions.yml</code></td>
+<td>Fix step-ca data directory ownership (1001:1001)</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<h4 id="initialize-smallstep-ca">Initialize Smallstep CA<a class="headerlink" href="#initialize-smallstep-ca" title="Permanent link">¶</a></h4>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-3-1" id="__codelineno-3-1" name="__codelineno-3-1"></a>ansible-playbook<span class="w"> </span>playbooks/local/initialize-smallstep-ca.yml
+</code></pre></div>
+<h3 id="cli-tools">CLI Tools<a class="headerlink" href="#cli-tools" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>setup-infisical-cli.yml</code></td>
+<td>Install Infisical CLI on DevOps host</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2 id="semaphore-deployment-playbooks">Semaphore Deployment Playbooks<a class="headerlink" href="#semaphore-deployment-playbooks" title="Permanent link">¶</a></h2>
+<p>Run from Semaphore UI. These manage staging environments.</p>
+<h3 id="deployment">Deployment<a class="headerlink" href="#deployment" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deploy-staging.yml</code></td>
+<td>Full staging deployment (7 phases)</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>cleanup-staging.yml</code></td>
+<td>Complete teardown of a staging environment</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<pre class="mermaid"><code>graph LR
+    DEPLOY["deploy-staging.yml"] --&gt; P1["1. Prepare"]
+    P1 --&gt; P2["2. Database"]
+    P2 --&gt; P3["3. Secrets"]
+    P3 --&gt; P4["4. Backend"]
+    P4 --&gt; P5["5. Frontend"]
+    P5 --&gt; P6["6. SSL"]
+    P6 --&gt; P7["7. Health Check"]
+
+    CLEAN["cleanup-staging.yml"] --&gt; C1["Remove app files"]
+    C1 --&gt; C2["Drop database"]
+    C2 --&gt; C3["Remove Nginx config"]
+    C3 --&gt; C4["Remove SSL certs"]
+
+    style DEPLOY fill:#2d6a4f,stroke:#fff,color:#fff
+    style CLEAN fill:#dc3545,stroke:#fff,color:#fff
+</code></pre>
+<h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">¶</a></h3>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deploy-with-certificates-example.yml</code></td>
+<td>SSH cert-based deployment via Smallstep CA</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2 id="semaphore-diagnostic-playbooks">Semaphore Diagnostic Playbooks<a class="headerlink" href="#semaphore-diagnostic-playbooks" title="Permanent link">¶</a></h2>
+<p>Read-only playbooks for troubleshooting and verification.</p>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>test-devops-connectivity.yml</code></td>
+<td>Verify Semaphore → staging SSH via VPN</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>test-semaphore-staging-connectivity.yml</code></td>
+<td>Verify Semaphore → staging via step-ca certs</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>diagnose-staging-server.yml</code></td>
+<td>Comprehensive read-only health check</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>diagnose-staging.yml</code></td>
+<td>Diagnose specific deployment health</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>test-infisical-api.yml</code></td>
+<td>Test Infisical API (auth, CRUD, secrets)</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>test-infisical-cli.yml</code></td>
+<td>Test Infisical CLI (install, auth, export)</td>
+<td><code>devops-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>test-deploy-phases-1-3.yml</code></td>
+<td>Test deployment phases 1–7 end-to-end</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="run-a-diagnostic">Run a Diagnostic<a class="headerlink" href="#run-a-diagnostic" title="Permanent link">¶</a></h3>
+<p>From Semaphore UI, create a task with the diagnostic playbook. Or run locally:</p>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-4-1" id="__codelineno-4-1" name="__codelineno-4-1"></a>ansible-playbook<span class="w"> </span>-i<span class="w"> </span>inventory/staging-servers.yml<span class="w"> </span><span class="se">\</span>
+<a href="#__codelineno-4-2" id="__codelineno-4-2" name="__codelineno-4-2"></a><span class="w">  </span>playbooks/semaphore-devops/diagnostics/diagnose-staging-server.yml
+</code></pre></div>
+<hr/>
+<h2 id="semaphore-management-playbooks">Semaphore Management Playbooks<a class="headerlink" href="#semaphore-management-playbooks" title="Permanent link">¶</a></h2>
+<p>Server management and maintenance tasks.</p>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>install-staging-cli-tools.yml</code></td>
+<td>Install Infisical CLI on staging</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>install-cockpit.yml</code></td>
+<td>Install Cockpit web management UI</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>audit-staging-runtimes.yml</code></td>
+<td>Audit all PHP/Node versions, FPM pools, PM2</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>install-runtime-version.yml</code></td>
+<td>Install a new PHP or Node.js version on demand</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>update-php-settings.yml</code></td>
+<td>Update PHP-FPM settings (memory, upload, opcache)</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2 id="semaphore-provisioning-playbooks">Semaphore Provisioning Playbooks<a class="headerlink" href="#semaphore-provisioning-playbooks" title="Permanent link">¶</a></h2>
+<p>One-time server setup playbooks.</p>
+<table>
+<thead>
+<tr>
+<th>Playbook</th>
+<th>Purpose</th>
+<th>Inventory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>provision-staging-server.yml</code></td>
+<td>Full bare-metal provisioning (Nginx, Redis, PHP, Node, PM2)</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+<tr>
+<td><code>configure-staging-ssh-ca-trust.yml</code></td>
+<td>Configure sshd to trust Smallstep CA certificates</td>
+<td><code>staging-servers.yml</code></td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2 id="ansible-role">Ansible Role<a class="headerlink" href="#ansible-role" title="Permanent link">¶</a></h2>
+<h3 id="smallstep-ssh-cert"><code>smallstep-ssh-cert</code><a class="headerlink" href="#smallstep-ssh-cert" title="Permanent link">¶</a></h3>
+<p>Reusable role for SSH certificate-based authentication.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>step_ca_url</code></td>
+<td><code>http://step-ca:9000</code></td>
+<td>Smallstep CA URL</td>
+</tr>
+<tr>
+<td><code>cert_ttl</code></td>
+<td><code>30m</code></td>
+<td>Certificate time-to-live</td>
+</tr>
+<tr>
+<td><code>cert_principal</code></td>
+<td><code>root</code></td>
+<td>SSH principal (username)</td>
+</tr>
+<tr>
+<td><code>cert_type</code></td>
+<td><code>host</code></td>
+<td>Certificate type (<code>host</code> or <code>user</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Usage in a playbook:</p>
+<div class="highlight"><pre><span></span><code><a href="#__codelineno-5-1" id="__codelineno-5-1" name="__codelineno-5-1"></a><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">hosts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">staging</span>
+<a href="#__codelineno-5-2" id="__codelineno-5-2" name="__codelineno-5-2"></a><span class="w">  </span><span class="nt">roles</span><span class="p">:</span>
+<a href="#__codelineno-5-3" id="__codelineno-5-3" name="__codelineno-5-3"></a><span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">role</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">smallstep-ssh-cert</span>
+<a href="#__codelineno-5-4" id="__codelineno-5-4" name="__codelineno-5-4"></a><span class="w">      </span><span class="nt">vars</span><span class="p">:</span>
+<a href="#__codelineno-5-5" id="__codelineno-5-5" name="__codelineno-5-5"></a><span class="w">        </span><span class="nt">step_ca_url</span><span class="p">:</span><span class="w"> </span><span class="s">"http://step-ca:9000"</span>
+<a href="#__codelineno-5-6" id="__codelineno-5-6" name="__codelineno-5-6"></a><span class="w">        </span><span class="nt">cert_ttl</span><span class="p">:</span><span class="w"> </span><span class="s">"5m"</span>
+</code></pre></div>
+<p>See <a href="../../guides/ssh-certificates/">SSH Certificates</a> for the full guide.</p>
+<hr/>
+<h2 id="inventory-files">Inventory Files<a class="headerlink" href="#inventory-files" title="Permanent link">¶</a></h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Groups</th>
+<th>Hosts</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>devops-servers.yml</code></td>
+<td><code>devops</code></td>
+<td>DevOps server (VPN IP)</td>
+</tr>
+<tr>
+<td><code>staging-servers.yml</code></td>
+<td><code>staging</code></td>
+<td>Staging server (VPN IP)</td>
+</tr>
+</tbody>
+</table>
+<hr/>
+<h2 id="next-steps">Next Steps<a class="headerlink" href="#next-steps" title="Permanent link">¶</a></h2>
+<ul>
+<li><a href="../../getting-started/quickstart/">Quick Start</a> — Deploy the stack step by step</li>
+<li><a href="../configuration/">Configuration Reference</a> — All environment variables and settings</li>
+</ul>
+</article>
+</div>
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+</div>
+<button class="md-top md-icon" data-md-component="top" hidden="" type="button">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"></path></svg>
+  Back to top
+</button>
+</main>
+<footer class="md-footer">
+<nav aria-label="Footer" class="md-footer__inner md-grid">
+<a aria-label="Previous: SSL &amp; DNS" class="md-footer__link md-footer__link--prev" href="../../guides/ssl-dns/">
+<div class="md-footer__button md-icon">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"></path></svg>
+</div>
+<div class="md-footer__title">
+<span class="md-footer__direction">
+                Previous
+              </span>
+<div class="md-ellipsis">
+                SSL &amp; DNS
+              </div>
+</div>
+</a>
+<a aria-label="Next: Configuration" class="md-footer__link md-footer__link--next" href="../configuration/">
+<div class="md-footer__title">
+<span class="md-footer__direction">
+                Next
+              </span>
+<div class="md-ellipsis">
+                Configuration
+              </div>
+</div>
+<div class="md-footer__button md-icon">
+<svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"></path></svg>
+</div>
+</a>
+</nav>
+<div class="md-footer-meta md-typeset">
+<div class="md-footer-meta__inner md-grid">
+<div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" rel="noopener" target="_blank">
+      Material for MkDocs
+    </a>
+</div>
+<div class="md-social">
+<a class="md-social__link" href="https://github.com/your-org/devops-stack" rel="noopener" target="_blank" title="github.com">
+<svg viewbox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"></path></svg>
+</a>
+</div>
+</div>
+</div>
+</footer>
+</div>
+<div class="md-dialog" data-md-component="dialog">
+<div class="md-dialog__inner md-typeset"></div>
+</div>
+<script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "navigation.footer", "content.code.copy", "content.code.annotate", "search.suggest", "search.highlight"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+<script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+<script type="module">import mermaid from "https://unpkg.com/mermaid@10.4.0/dist/mermaid.esm.min.mjs";
+window.mermaidConfig = {default: {
+    startOnLoad: false
+}};</script></body>
+</html>
