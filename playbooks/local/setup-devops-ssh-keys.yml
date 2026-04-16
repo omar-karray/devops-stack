@@ -1,0 +1,277 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Setup SSH Keys between DevOps Server and Staging
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Configure secure SSH access from Semaphore (DevOps) to Staging servers
+#
+# What this does:
+#   1. Generates a new ED25519 SSH key pair on DevOps server
+#   2. Deploys the public key to all staging servers
+#   3. Optionally removes old Semaphore keys
+#   4. Stores key in Semaphore-accessible location
+#
+# Usage:
+#   ansible-playbook -i inventory/wireguard-hosts.yml playbooks/setup-devops-ssh-keys.yml
+#
+# Variables:
+#   - devops_ssh_key_name: Name of the SSH key (default: semaphore_deploy_key)
+#   - devops_ssh_key_comment: Comment for the key
+#   - remove_old_keys: Whether to remove existing Semaphore keys (default: true)
+#   - staging_users: Users to add the key for (default: [root, forge])
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: Generate SSH Key on DevOps Server
+  hosts: devops
+  become: true
+  vars:
+    devops_ssh_key_name: "devops-to-staging"
+    devops_ssh_key_comment: "devops-semaphore@example.com"
+    semaphore_data_dir: "/opt/devops-stack/data/semaphore"
+    key_type: "ed25519"
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 1: Backup existing keys (safety first!)
+    # ═══════════════════════════════════════════════════════════════
+    - name: Check if old key exists
+      stat:
+        path: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+      register: old_key
+
+    - name: Backup old key if exists
+      copy:
+        src: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+        dest: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+        mode: '0600'
+      when: old_key.stat.exists
+
+    - name: Backup old public key if exists
+      copy:
+        src: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.pub"
+        dest: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.pub.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+        mode: '0644'
+      when: old_key.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 2: Remove old keys
+    # ═══════════════════════════════════════════════════════════════
+    - name: Remove old SSH key
+      file:
+        path: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+        state: absent
+
+    - name: Remove old SSH public key
+      file:
+        path: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.pub"
+        state: absent
+
+    # Also clean up any test keys
+    - name: Remove test keys
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ semaphore_data_dir }}/semaphore_test_key"
+        - "{{ semaphore_data_dir }}/semaphore_test_key.pub"
+        - "/root/.ssh/semaphore_test_key"
+        - "/root/.ssh/semaphore_test_key.pub"
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 3: Generate new SSH key pair
+    # ═══════════════════════════════════════════════════════════════
+    - name: Generate new ED25519 SSH key pair
+      ansible.builtin.shell:
+        cmd: ssh-keygen -t "{{ key_type }}" -f "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}" -N "" -C "{{ devops_ssh_key_comment }}"
+        creates: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+      register: new_key
+
+    - name: Set correct permissions for private key
+      ansible.builtin.file:
+        path: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+        mode: '0600'
+
+    - name: Set correct ownership for Semaphore container (UID 1001)
+      file:
+        path: "{{ item }}"
+        owner: 1001
+        group: 1001
+      loop:
+        - "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+        - "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.pub"
+
+    - name: Read the new public key
+      slurp:
+        src: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}.pub"
+      register: new_public_key
+
+    - name: Read the new private key (for Key Store)
+      slurp:
+        src: "{{ semaphore_data_dir }}/{{ devops_ssh_key_name }}"
+      register: new_private_key
+
+    - name: Display new public key
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔑 NEW SSH PUBLIC KEY GENERATED
+          ═══════════════════════════════════════════════════════════════
+          {{ new_public_key.content | b64decode }}
+          ═══════════════════════════════════════════════════════════════
+
+    - name: Display private key for Semaphore Key Store
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔐 PRIVATE KEY - COPY TO SEMAPHORE KEY STORE
+          ═══════════════════════════════════════════════════════════════
+          ⚠️  SECURITY: Copy this to Semaphore Key Store, then delete from logs!
+          
+          Key Store Settings:
+            - Name: devops-to-staging
+            - Type: SSH Key
+            - Login: root
+          
+          ─────────────────── BEGIN PRIVATE KEY ───────────────────
+          {{ new_private_key.content | b64decode }}
+          ────────────────────  END PRIVATE KEY  ───────────────────
+          
+          OR use file path in Key Store:
+            /var/lib/semaphore/devops-to-staging
+          ═══════════════════════════════════════════════════════════════
+
+    # Store key for use by staging play
+    - name: Set fact for public key
+      set_fact:
+        semaphore_public_key: "{{ new_public_key.content | b64decode | trim }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 4: Create ansible.cfg for Semaphore
+    # ═══════════════════════════════════════════════════════════════
+    - name: Create ansible.cfg for Semaphore
+      copy:
+        dest: "{{ semaphore_data_dir }}/ansible.cfg"
+        content: |
+          [defaults]
+          host_key_checking = False
+          timeout = 30
+          remote_tmp = /tmp/.ansible
+          interpreter_python = auto_silent
+
+          [ssh_connection]
+          ssh_args = -o ControlMaster=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+          pipelining = True
+          scp_if_ssh = smart
+        owner: 1001
+        group: 1001
+        mode: '0644'
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAY 2: Deploy Public Key to Staging Servers
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: Deploy SSH Key to Staging Servers
+  hosts: staging
+  become: true
+  vars:
+    remove_old_semaphore_keys: true
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 1: Remove old DevOps/Semaphore keys from authorized_keys
+    # ═══════════════════════════════════════════════════════════════
+    - name: Remove old DevOps keys from root authorized_keys
+      lineinfile:
+        path: "/root/.ssh/authorized_keys"
+        state: absent
+        regexp: 'devops.*@devops'
+      when: remove_old_semaphore_keys
+
+    - name: Remove old Semaphore keys from root authorized_keys
+      lineinfile:
+        path: "/root/.ssh/authorized_keys"
+        state: absent
+        regexp: 'semaphore.*@devops'
+      when: remove_old_semaphore_keys
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 2: Add new public key to root authorized_keys
+    # ═══════════════════════════════════════════════════════════════
+    - name: Ensure .ssh directory exists for root
+      file:
+        path: /root/.ssh
+        state: directory
+        mode: '0700'
+        owner: root
+        group: root
+
+    - name: Add DevOps public key to root authorized_keys
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: "{{ hostvars[groups['devops'][0]]['semaphore_public_key'] }} # DevOps Semaphore - Added {{ ansible_facts.date_time.date }}"
+        create: yes
+        mode: '0600'
+        owner: root
+        group: root
+        state: present
+
+    - name: Confirm key added
+      debug:
+        msg: "✅ SSH key deployed to {{ inventory_hostname }}"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAY 3: Verify SSH Connectivity
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: Verify SSH Connectivity from DevOps
+  hosts: devops
+  become: true
+  vars:
+    semaphore_data_dir: "/opt/devops-stack/data/semaphore"
+    devops_ssh_key_name: "devops-to-staging"
+
+  tasks:
+    - name: Test SSH connectivity to each staging server
+      shell: |
+        ssh -i {{ semaphore_data_dir }}/{{ devops_ssh_key_name }} \
+            -o StrictHostKeyChecking=no \
+            -o ConnectTimeout=10 \
+            root@{{ item }} \
+            "echo '✅ SSH connection successful from DevOps to {{ item }}' && hostname"
+      loop: "{{ groups['staging'] }}"
+      register: ssh_tests
+      ignore_errors: yes
+
+    - name: Display SSH test results
+      debug:
+        msg: "{{ item.stdout_lines | default(['❌ Failed to connect']) }}"
+      loop: "{{ ssh_tests.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Summary
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🎉 SSH KEY SETUP COMPLETE!
+          ═══════════════════════════════════════════════════════════════
+          
+          Key Location (DevOps): {{ semaphore_data_dir }}/{{ devops_ssh_key_name }}
+          Key Location (Container): /var/lib/semaphore/{{ devops_ssh_key_name }}
+          
+          Staging servers configured:
+          {% for host in groups['staging'] %}
+            - {{ host }}
+          {% endfor %}
+          
+          Next Steps:
+          1. Add the key to Semaphore UI: Settings → Key Store
+          2. Create inventory in Semaphore with staging hosts
+          3. Test a playbook deployment!
+          
+          ═══════════════════════════════════════════════════════════════

@@ -1,0 +1,210 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# Smallstep SSH Certificate Role - Main Tasks
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Request and obtain an SSH certificate from Smallstep CA
+#
+# Usage in playbooks:
+#   - name: Get SSH certificate
+#     include_role:
+#       name: smallstep-ssh-cert
+#     vars:
+#       cert_ttl: "30m"
+#       cert_principal: "root"
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: Display certificate request info
+  debug:
+    msg: |
+      🔐 REQUESTING SSH CERTIFICATE
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      CA URL: {{ step_ca_url }}
+      Provisioner: {{ step_ca_provisioner }}
+      Principal: {{ cert_principal }}
+      TTL: {{ cert_ttl }}
+      Type: {{ cert_type }}
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# CHECK 1: Verify Smallstep CLI is available
+# ═══════════════════════════════════════════════════════════════════════
+- name: Check if step CLI is installed
+  command: which step
+  register: step_cli_check
+  changed_when: false
+  failed_when: false
+  tags: [always]
+
+- name: Fail if step CLI is not installed
+  fail:
+    msg: |
+      ❌ Smallstep CLI not found!
+      
+      Install with:
+        curl -1sLf 'https://dl.cloudsmith.io/public/smallstep/step-cli/setup.deb.sh' | sudo -E bash
+        sudo apt-get update && sudo apt-get install -y step-cli
+      
+      Or mount from host:
+        volumes:
+          - /usr/bin/step:/usr/bin/step:ro
+  when: step_cli_check.rc != 0
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# CHECK 2: Verify Smallstep CA is reachable
+# ═══════════════════════════════════════════════════════════════════════
+- name: Check if Smallstep CA is reachable
+  uri:
+    url: "{{ step_ca_url }}/health"
+    method: GET
+    status_code: 200
+    timeout: 5
+  register: ca_health_check
+  failed_when: false
+  tags: [always]
+
+- name: Fail if CA is not reachable
+  fail:
+    msg: |
+      ❌ Smallstep CA not reachable at {{ step_ca_url }}
+      
+      Check:
+        1. Is step-ca container running? (docker ps | grep step-ca)
+        2. Is CA initialized? (docker logs step-ca)
+        3. Is health endpoint accessible? (curl {{ step_ca_url }}/health)
+  when: ca_health_check.status != 200
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# CHECK 3: Check if certificate already exists and is valid
+# ═══════════════════════════════════════════════════════════════════════
+- name: Check if certificate already exists
+  stat:
+    path: "{{ cert_path }}"
+  register: existing_cert
+  when: not cert_force_regen
+  tags: [always]
+
+- name: Check existing certificate validity
+  shell: |
+    ssh-keygen -L -f {{ cert_path }} | grep "Valid:" || true
+  register: cert_validity
+  when: 
+    - not cert_force_regen
+    - existing_cert.stat.exists
+  changed_when: false
+  failed_when: false
+  tags: [always]
+
+- name: Display existing certificate status
+  debug:
+    msg: |
+      📋 EXISTING CERTIFICATE STATUS
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      {% if existing_cert.stat.exists %}
+      ✅ Certificate exists: {{ cert_path }}
+      Validity: {{ cert_validity.stdout | default('Unknown') }}
+      {% else %}
+      ⚠️  No existing certificate found
+      {% endif %}
+  when: not cert_force_regen
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# PHASE 1: Generate SSH Key Pair (if not exists)
+# ═══════════════════════════════════════════════════════════════════════
+- name: Check if SSH key exists
+  stat:
+    path: "{{ cert_key_path }}"
+  register: existing_key
+  tags: [always]
+
+- name: Generate SSH key pair
+  command: >
+    ssh-keygen -t ed25519 -f {{ cert_key_path }} -N "" -C "DevOps-Deployment-{{ ansible_facts.date_time.epoch }}"
+  when: not existing_key.stat.exists
+  tags: [always]
+
+- name: Display key generation status
+  debug:
+    msg: |
+      🔑 SSH KEY PAIR
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      {% if existing_key.stat.exists %}
+      ✅ Using existing key: {{ cert_key_path }}
+      {% else %}
+      ✅ Generated new key: {{ cert_key_path }}
+      {% endif %}
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# PHASE 2: Request Certificate from Smallstep CA
+# ═══════════════════════════════════════════════════════════════════════
+- name: Request SSH certificate from Smallstep CA
+  shell: |
+    step ssh certificate \
+      --ca-url="{{ step_ca_url }}" \
+      --provisioner="{{ step_ca_provisioner }}" \
+      --principal="{{ cert_principal }}" \
+      {% for principal in cert_additional_principals %}
+      --principal="{{ principal }}" \
+      {% endfor %}
+      --not-after="{{ cert_ttl }}" \
+      --{{ cert_type }} \
+      --force \
+      {{ cert_key_path }} {{ cert_path }}
+  register: cert_request
+  changed_when: true
+  tags: [always]
+
+- name: Display certificate request result
+  debug:
+    msg: |
+      ✅ CERTIFICATE ISSUED
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      Certificate: {{ cert_path }}
+      Private Key: {{ cert_key_path }}
+      TTL: {{ cert_ttl }}
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# PHASE 3: Verify Certificate
+# ═══════════════════════════════════════════════════════════════════════
+- name: Get certificate details
+  shell: ssh-keygen -L -f {{ cert_path }}
+  register: cert_details
+  changed_when: false
+  tags: [always]
+
+- name: Display certificate details
+  debug:
+    msg: |
+      📋 CERTIFICATE DETAILS
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      {{ cert_details.stdout }}
+  tags: [always]
+
+# ═══════════════════════════════════════════════════════════════════════
+# PHASE 4: Set Ansible Variables for SSH Usage
+# ═══════════════════════════════════════════════════════════════════════
+- name: Set Ansible SSH variables to use certificate
+  set_fact:
+    ansible_ssh_private_key_file: "{{ cert_key_path }}"
+    ansible_ssh_extra_args: "-o CertificateFile={{ cert_path }} -o IdentitiesOnly=yes"
+  tags: [always]
+
+- name: Display SSH configuration
+  debug:
+    msg: |
+      🔧 ANSIBLE SSH CONFIGURATION
+      ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      SSH will use:
+        - Private Key: {{ cert_key_path }}
+        - Certificate: {{ cert_path }}
+        - Principal: {{ cert_principal }}
+        - Valid for: {{ cert_ttl }}
+      
+      Certificate will expire automatically after {{ cert_ttl }}
+  tags: [always]

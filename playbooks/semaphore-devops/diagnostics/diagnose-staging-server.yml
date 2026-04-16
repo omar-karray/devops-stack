@@ -1,0 +1,429 @@
+---
+# ╔════════════════════════════════════════════════════════════════════════════╗
+# ║                    STAGING SERVER DIAGNOSTIC PLAYBOOK                       ║
+# ╠════════════════════════════════════════════════════════════════════════════╣
+# ║  Purpose: Comprehensive health check for provisioned staging servers        ║
+# ║  Run from: Semaphore UI or locally with ansible-playbook                    ║
+# ║  Inventory: staging-servers.yml                                             ║
+# ║                                                                             ║
+# ║  This playbook performs READ-ONLY diagnostics - no changes made             ║
+# ╚════════════════════════════════════════════════════════════════════════════╝
+#
+# Usage:
+#   Semaphore: Create template with this playbook and staging-servers inventory
+#   Local: ansible-playbook -i inventory/staging-servers.yml \
+#          playbooks/semaphore-devops/diagnostics/diagnose-staging-server.yml
+#
+# Optional variables (via Semaphore survey or -e):
+#   target_host: specific host to diagnose (default: all staging servers)
+#
+
+- name: "🔍 Staging Server Diagnostics"
+  hosts: "{{ target_host | default('staging') }}"
+  gather_facts: yes
+  become: yes
+
+  vars:
+    # Expected services
+    expected_services:
+      - nginx
+      - php8.3-fpm
+      - php8.4-fpm
+      - redis-server
+      - supervisor
+      - fail2ban
+
+    # Expected directories
+    expected_directories:
+      - /var/www
+      - /var/www/scripts
+      - /var/www/logs
+      - /var/www/ssl
+      - /var/www/backups
+
+    # Expected CLI tools
+    expected_tools:
+      - { name: "php", cmd: "php -v | head -1" }
+      - { name: "composer", cmd: "composer --version 2>/dev/null | head -1" }
+      - { name: "node", cmd: "node -v" }
+      - { name: "bun", cmd: "bun -v" }
+      - { name: "pm2", cmd: "pm2 -v" }
+      - { name: "redis-cli", cmd: "redis-cli --version" }
+      - { name: "certbot", cmd: "certbot --version 2>&1 | head -1" }
+      - { name: "nginx", cmd: "nginx -v 2>&1" }
+
+  tasks:
+    # ══════════════════════════════════════════════════════════════════════════
+    # HEADER
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "Display diagnostic header"
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔍 STAGING SERVER DIAGNOSTIC REPORT
+          ═══════════════════════════════════════════════════════════════
+          Host: {{ inventory_hostname }}
+          IP: {{ ansible_host }}
+          Date: {{ ansible_facts['date_time']['iso8601'] }}
+          ═══════════════════════════════════════════════════════════════
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 1: SYSTEM INFORMATION
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📊 PHASE 1: SYSTEM INFORMATION"
+
+    - name: "📊 Get system uptime"
+      command: uptime -p
+      register: system_uptime
+      changed_when: false
+
+    - name: "📊 Get kernel version"
+      command: uname -r
+      register: kernel_version
+      changed_when: false
+
+    - name: "📊 Display system information"
+      debug:
+        msg: |
+          📊 SYSTEM INFORMATION
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          Kernel: {{ kernel_version.stdout }}
+          Uptime: {{ system_uptime.stdout }}
+          CPU Cores: {{ ansible_facts['processor_vcpus'] }}
+          Architecture: {{ ansible_facts['architecture'] }}
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 2: RESOURCE USAGE
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "💾 PHASE 2: RESOURCE USAGE"
+
+    - name: "💾 Get disk usage"
+      shell: df -h / | tail -1 | awk '{print $3 "/" $2 " (" $5 " used)"}'
+      register: disk_usage
+      changed_when: false
+
+    - name: "💾 Get memory usage"
+      shell: free -h | grep Mem | awk '{print $3 "/" $2 " used, " $7 " available"}'
+      register: memory_usage
+      changed_when: false
+
+    - name: "💾 Get swap usage"
+      shell: free -h | grep Swap | awk '{print $3 "/" $2 " used"}'
+      register: swap_usage
+      changed_when: false
+
+    - name: "💾 Get load average"
+      shell: cat /proc/loadavg | awk '{print $1 " (1m), " $2 " (5m), " $3 " (15m)"}'
+      register: load_average
+      changed_when: false
+
+    - name: "💾 Display resource usage"
+      debug:
+        msg: |
+          💾 RESOURCE USAGE
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Disk (root): {{ disk_usage.stdout }}
+          Memory: {{ memory_usage.stdout }}
+          Swap: {{ swap_usage.stdout }}
+          Load Average: {{ load_average.stdout }}
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 3: SERVICE STATUS
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔧 PHASE 3: SERVICE STATUS"
+
+    - name: "🔧 Check service status"
+      shell: "systemctl is-active {{ item }} 2>/dev/null || echo 'not-found'"
+      register: service_checks
+      loop: "{{ expected_services }}"
+      changed_when: false
+      failed_when: false
+
+    - name: "🔧 Build service status report"
+      set_fact:
+        service_status_report: |
+          🔧 SERVICE STATUS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% for result in service_checks.results %}
+          {% if result.stdout == 'active' %}  ✅ {{ result.item }}: active
+          {% elif result.stdout == 'not-found' %}  ⚠️  {{ result.item }}: not installed
+          {% else %}  ❌ {{ result.item }}: {{ result.stdout }}
+          {% endif %}
+          {% endfor %}
+
+    - name: "🔧 Display service status"
+      debug:
+        msg: "{{ service_status_report }}"
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 4: CLI TOOLS & VERSIONS
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🛠️ PHASE 4: CLI TOOLS & VERSIONS"
+
+    - name: "🛠️ Check CLI tool versions"
+      shell: "{{ item.cmd }}"
+      register: tool_checks
+      loop: "{{ expected_tools }}"
+      changed_when: false
+      failed_when: false
+
+    - name: "🛠️ Build CLI tools report"
+      set_fact:
+        tools_report: |
+          🛠️ CLI TOOLS & VERSIONS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% for result in tool_checks.results %}
+          {% if result.rc == 0 %}  ✅ {{ result.item.name }}: {{ result.stdout | trim }}
+          {% else %}  ❌ {{ result.item.name }}: not found or error
+          {% endif %}
+          {% endfor %}
+
+    - name: "🛠️ Display CLI tools"
+      debug:
+        msg: "{{ tools_report }}"
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 5: DIRECTORY STRUCTURE
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📁 PHASE 5: DIRECTORY STRUCTURE"
+
+    - name: "📁 Check expected directories"
+      stat:
+        path: "{{ item }}"
+      register: dir_checks
+      loop: "{{ expected_directories }}"
+
+    - name: "📁 Build directory report"
+      set_fact:
+        directory_report: |
+          📁 DIRECTORY STRUCTURE
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% for result in dir_checks.results %}
+          {% if result.stat.exists %}  ✅ {{ result.item }}: exists
+          {% else %}  ❌ {{ result.item }}: missing
+          {% endif %}
+          {% endfor %}
+
+    - name: "📁 Display directory status"
+      debug:
+        msg: "{{ directory_report }}"
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 6: FIREWALL STATUS
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔥 PHASE 6: FIREWALL STATUS"
+
+    - name: "🔥 Get UFW status"
+      shell: ufw status verbose 2>/dev/null || echo "UFW not installed"
+      register: ufw_status
+      changed_when: false
+      failed_when: false
+
+    - name: "🔥 Display firewall status"
+      debug:
+        msg: |
+          🔥 FIREWALL (UFW) STATUS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {{ ufw_status.stdout }}
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 7: NETWORK CONNECTIVITY
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🌐 PHASE 7: NETWORK CONNECTIVITY"
+
+    - name: "🌐 Test Redis connectivity"
+      shell: redis-cli ping 2>/dev/null || echo "FAILED"
+      register: redis_ping
+      changed_when: false
+      failed_when: false
+
+    - name: "🌐 Test external DNS resolution"
+      shell: host google.com >/dev/null 2>&1 && echo "OK" || echo "FAILED"
+      register: dns_test
+      changed_when: false
+      failed_when: false
+
+    - name: "🌐 Test Nginx configuration"
+      shell: nginx -t 2>&1 || echo "FAILED"
+      register: nginx_test
+      changed_when: false
+      failed_when: false
+
+    - name: "🌐 Check PHP-FPM socket (8.3)"
+      stat:
+        path: /run/php/php8.3-fpm.sock
+      register: php83_socket
+
+    - name: "🌐 Check PHP-FPM socket (8.4)"
+      stat:
+        path: /run/php/php8.4-fpm.sock
+      register: php84_socket
+
+    - name: "🌐 Display connectivity status"
+      debug:
+        msg: |
+          🌐 NETWORK & CONNECTIVITY
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if redis_ping.stdout == 'PONG' %}  ✅ Redis: responding (PONG)
+          {% else %}  ❌ Redis: {{ redis_ping.stdout }}
+          {% endif %}
+          {% if dns_test.stdout == 'OK' %}  ✅ DNS Resolution: working
+          {% else %}  ❌ DNS Resolution: failed
+          {% endif %}
+          {% if 'successful' in nginx_test.stdout or 'ok' in nginx_test.stdout %}  ✅ Nginx Config: valid
+          {% else %}  ❌ Nginx Config: {{ nginx_test.stdout | regex_replace('\n', ' ') }}
+          {% endif %}
+          {% if php83_socket.stat.exists %}  ✅ PHP 8.3 Socket: /run/php/php8.3-fpm.sock
+          {% else %}  ❌ PHP 8.3 Socket: missing
+          {% endif %}
+          {% if php84_socket.stat.exists %}  ✅ PHP 8.4 Socket: /run/php/php8.4-fpm.sock
+          {% else %}  ❌ PHP 8.4 Socket: missing
+          {% endif %}
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 8: SECURITY CHECKS
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔒 PHASE 8: SECURITY CHECKS"
+
+    - name: "🔒 Check fail2ban jails"
+      shell: fail2ban-client status 2>/dev/null | grep "Jail list" || echo "No jails"
+      register: fail2ban_jails
+      changed_when: false
+      failed_when: false
+
+    - name: "🔒 Check SSH CA trust configuration"
+      stat:
+        path: /etc/ssh/trusted_user_ca_keys.pub
+      register: ssh_ca_trust
+
+    - name: "🔒 Check for pending security updates"
+      shell: apt list --upgradable 2>/dev/null | grep -i security | wc -l
+      register: security_updates
+      changed_when: false
+      failed_when: false
+
+    - name: "🔒 Display security status"
+      debug:
+        msg: |
+          🔒 SECURITY STATUS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            Fail2ban: {{ fail2ban_jails.stdout }}
+          {% if ssh_ca_trust.stat.exists %}  ✅ SSH CA Trust: configured
+          {% else %}  ⚠️  SSH CA Trust: not configured
+          {% endif %}
+            Pending Security Updates: {{ security_updates.stdout }}
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PHASE 9: HELPER SCRIPTS
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📜 PHASE 9: HELPER SCRIPTS"
+
+    - name: "📜 Check helper scripts"
+      stat:
+        path: "/var/www/scripts/{{ item }}"
+      register: script_checks
+      loop:
+        - check-services.sh
+        - deploy-app.sh
+        - backup-app.sh
+
+    - name: "📜 Build scripts report"
+      set_fact:
+        scripts_report: |
+          📜 HELPER SCRIPTS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% for result in script_checks.results %}
+          {% if result.stat.exists %}  ✅ {{ result.item }}: present
+          {% else %}  ❌ {{ result.item }}: missing
+          {% endif %}
+          {% endfor %}
+
+    - name: "📜 Display scripts status"
+      debug:
+        msg: "{{ scripts_report }}"
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ══════════════════════════════════════════════════════════════════════════
+    - name: "Count service issues"
+      set_fact:
+        failed_services: "{{ service_checks.results | selectattr('stdout', 'ne', 'active') | list | length }}"
+
+    - name: "Count missing directories"
+      set_fact:
+        missing_dirs: "{{ dir_checks.results | rejectattr('stat.exists') | list | length }}"
+
+    - name: "Count tool issues"
+      set_fact:
+        failed_tools: "{{ tool_checks.results | selectattr('rc', 'ne', 0) | list | length }}"
+
+    - name: "Display final summary"
+      vars:
+        service_lines: "{{ service_checks.results | map(attribute='item') | zip(service_checks.results | map(attribute='stdout')) | list }}"
+      debug:
+        msg:
+          - ""
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║              STAGING SERVER DIAGNOSTIC SUMMARY                  ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Host: {{ inventory_hostname }} ({{ ansible_host }})"
+          - "📅 Date: {{ ansible_facts['date_time']['iso8601'] }}"
+          - ""
+          - "🔧 SERVICES:"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "  {{ '✅' if service_checks.results[0].stdout == 'active' else '❌' }} nginx: {{ service_checks.results[0].stdout }}"
+          - "  {{ '✅' if service_checks.results[1].stdout == 'active' else '❌' }} php8.3-fpm: {{ service_checks.results[1].stdout }}"
+          - "  {{ '✅' if service_checks.results[2].stdout == 'active' else '❌' }} php8.4-fpm: {{ service_checks.results[2].stdout }}"
+          - "  {{ '✅' if service_checks.results[3].stdout == 'active' else '❌' }} redis-server: {{ service_checks.results[3].stdout }}"
+          - "  {{ '✅' if service_checks.results[4].stdout == 'active' else '❌' }} supervisor: {{ service_checks.results[4].stdout }}"
+          - "  {{ '✅' if service_checks.results[5].stdout == 'active' else '❌' }} fail2ban: {{ service_checks.results[5].stdout }}"
+          - ""
+          - "🌐 CONNECTIVITY:"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "  {{ '✅' if redis_ping.stdout == 'PONG' else '❌' }} Redis: {{ redis_ping.stdout }}"
+          - "  {{ '✅' if 'successful' in nginx_test.stdout or 'ok' in nginx_test.stdout else '❌' }} Nginx config: {{ 'valid' if 'successful' in nginx_test.stdout or 'ok' in nginx_test.stdout else 'error' }}"
+          - "  {{ '✅' if php83_socket.stat.exists else '❌' }} PHP 8.3 socket: {{ 'exists' if php83_socket.stat.exists else 'missing' }}"
+          - "  {{ '✅' if php84_socket.stat.exists else '❌' }} PHP 8.4 socket: {{ 'exists' if php84_socket.stat.exists else 'missing' }}"
+          - "  {{ '✅' if dns_test.stdout == 'OK' else '❌' }} DNS resolution: {{ dns_test.stdout }}"
+          - ""
+          - "🛠️  CLI TOOLS:"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "  {{ '✅' if tool_checks.results[0].rc == 0 else '❌' }} php: {{ tool_checks.results[0].stdout | default('not found') | trim | truncate(45) }}"
+          - "  {{ '✅' if tool_checks.results[1].rc == 0 else '❌' }} composer: {{ tool_checks.results[1].stdout | default('not found') | trim | truncate(45) }}"
+          - "  {{ '✅' if tool_checks.results[2].rc == 0 else '❌' }} node: {{ tool_checks.results[2].stdout | default('not found') | trim }}"
+          - "  {{ '✅' if tool_checks.results[3].rc == 0 else '❌' }} bun: {{ tool_checks.results[3].stdout | default('not found') | trim }}"
+          - "  {{ '✅' if tool_checks.results[4].rc == 0 else '❌' }} pm2: {{ tool_checks.results[4].stdout | default('not found') | trim }}"
+          - "  {{ '✅' if tool_checks.results[5].rc == 0 else '❌' }} redis-cli: {{ tool_checks.results[5].stdout | default('not found') | trim }}"
+          - "  {{ '✅' if tool_checks.results[6].rc == 0 else '❌' }} certbot: {{ tool_checks.results[6].stdout | default('not found') | trim }}"
+          - "  {{ '✅' if tool_checks.results[7].rc == 0 else '❌' }} nginx: {{ tool_checks.results[7].stdout | default('not found') | trim }}"
+          - ""
+          - "🔒 SECURITY:"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "  {{ '✅' if 'active' in ufw_status.stdout else '❌' }} UFW Firewall: {{ 'active' if 'active' in ufw_status.stdout else 'inactive' }}"
+          - "  {{ '✅' if 'sshd' in fail2ban_jails.stdout else '⚠️ ' }} Fail2ban: {{ 'sshd jail active' if 'sshd' in fail2ban_jails.stdout else 'no sshd jail' }}"
+          - "  {{ '✅' if ssh_ca_trust.stat.exists else '⚠️ ' }} SSH CA Trust: {{ 'configured' if ssh_ca_trust.stat.exists else 'not configured' }}"
+          - ""
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║   {{ '✅ SERVER IS HEALTHY AND READY FOR DEPLOYMENTS' if (failed_services | int == 0 and redis_ping.stdout == 'PONG') else '⚠️  SERVER HAS ISSUES - CHECK DETAILS ABOVE' }}   ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""

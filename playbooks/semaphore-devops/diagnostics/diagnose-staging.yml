@@ -1,0 +1,482 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# DIAGNOSE STAGING SERVER & DEPLOYMENTS
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Comprehensive diagnostics for staging server and deployments.
+#
+# MODES:
+#   1. Server Health (no dns_prefix) - Check server + list all deployments
+#   2. Specific Deployment (with dns_prefix) - Deep dive into one deployment
+#
+# CHECKS:
+#   SERVER HEALTH:
+#   ├── System resources (CPU, Memory, Disk)
+#   ├── Services (Nginx, PHP-FPM, Redis, Supervisor)
+#   ├── All PM2 processes
+#   └── All deployments overview
+#
+#   DEPLOYMENT HEALTH:
+#   ├── Backend (Laravel, Database, Redis, Horizon, Scheduler)
+#   ├── Frontend (PM2, Health check)
+#   ├── External (DNS, SSL, Infisical, Database)
+#   └── Recent errors
+#
+# USAGE:
+#   Server health:     ansible-playbook diagnose-staging.yml
+#   Specific deploy:   ansible-playbook diagnose-staging.yml -e dns_prefix=feat-1234
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "Diagnose Staging Server & Deployments"
+  hosts: "{{ target_hosts | default('staging') }}"
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Optional - if provided, diagnose specific deployment
+    dns_prefix: "{{ dns_prefix | default('') }}"
+    
+    # Derived variables (only used when dns_prefix is set)
+    api_domain: "{{ dns_prefix }}-api.staging.example.com"
+    app_domain: "{{ dns_prefix }}-app.staging.example.com"
+    deploy_root: "/var/www/{{ dns_prefix }}"
+    backend_path: "{{ deploy_root }}/api"
+    frontend_path: "{{ deploy_root }}/app"
+    redis_prefix: "{{ dns_prefix | replace('-', '') }}_"
+    php_version: "8.3"
+    
+    # Infisical
+    infisical_url: "https://secrets.example.com"
+    infisical_project_name: "{{ dns_prefix }}-staging"
+    
+    # Cloudflare
+    cloudflare_zone_id: "{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}"
+    cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════════════════
+    # HEADER
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "🔍 Diagnostics Starting"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   🔍 STAGING DIAGNOSTICS                                         ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   🖥️  Server:  {{ inventory_hostname }}"
+          - "║   📍 Mode:    {{ 'Specific Deployment (' + dns_prefix + ')' if dns_prefix else 'Server Health + All Deployments' }}"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # SECTION 1: SERVER HEALTH (Always runs)
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 SECTION 1: SERVER HEALTH"
+
+    # System Resources
+    - name: "🖥️ Get CPU usage"
+      shell: top -bn1 | grep "Cpu(s)" | awk '{print 100 - $8}' | cut -d. -f1
+      register: cpu_usage
+      changed_when: false
+
+    - name: "🖥️ Get CPU cores"
+      shell: nproc
+      register: cpu_cores
+      changed_when: false
+
+    - name: "💾 Get memory usage"
+      shell: free -m | awk 'NR==2{printf "%s/%sMB (%.0f%%)", $3, $2, $3*100/$2}'
+      register: memory_usage
+      changed_when: false
+
+    - name: "💿 Get disk usage"
+      shell: df -h / | awk 'NR==2{printf "%s/%s (%s)", $3, $2, $5}'
+      register: disk_usage
+      changed_when: false
+
+    # Service Status
+    - name: "🔧 Check Nginx status"
+      shell: systemctl is-active nginx 2>/dev/null || echo "inactive"
+      register: nginx_status
+      changed_when: false
+
+    - name: "🔧 Check PHP-FPM status"
+      shell: systemctl is-active php{{ php_version }}-fpm 2>/dev/null || echo "inactive"
+      register: phpfpm_status
+      changed_when: false
+
+    - name: "🔧 Check Redis status"
+      shell: systemctl is-active redis-server 2>/dev/null || echo "inactive"
+      register: redis_status
+      changed_when: false
+
+    - name: "🔧 Get Redis key count"
+      shell: redis-cli DBSIZE 2>/dev/null | grep -oP '\d+' || echo "0"
+      register: redis_keys
+      changed_when: false
+
+    - name: "🔧 Check Supervisor status"
+      shell: systemctl is-active supervisor 2>/dev/null || echo "inactive"
+      register: supervisor_status
+      changed_when: false
+
+    - name: "🔧 Get Supervisor process count"
+      shell: supervisorctl status 2>/dev/null | wc -l || echo "0"
+      register: supervisor_processes
+      changed_when: false
+
+    # PM2 Status
+    - name: "🔧 Get PM2 process list"
+      shell: pm2 jlist 2>/dev/null | jq -r '.[] | .name + ":" + .pm2_env.status' || echo "none"
+      register: pm2_list
+      changed_when: false
+      environment:
+        HOME: "/root"
+
+    # List Deployments
+    - name: "📁 List all deployments"
+      shell: ls -d /var/www/*/ 2>/dev/null | xargs -I {} basename {} | grep -v html || echo "none"
+      register: all_deployments
+      changed_when: false
+
+    - name: "✅ SERVER HEALTH SUMMARY"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────────┐"
+          - "│  🖥️  SERVER HEALTH: {{ inventory_hostname }}"
+          - "├─────────────────────────────────────────────────────────────────┤"
+          - "│                                                                 │"
+          - "│  System:                                                        │"
+          - "│     CPU:      {{ cpu_usage.stdout }}% ({{ cpu_cores.stdout }} cores)"
+          - "│     Memory:   {{ memory_usage.stdout }}"
+          - "│     Disk:     {{ disk_usage.stdout }}"
+          - "│                                                                 │"
+          - "│  Services:                                                      │"
+          - "│     Nginx:      {{ '✅ Running' if nginx_status.stdout == 'active' else '❌ ' + nginx_status.stdout }}"
+          - "│     PHP-FPM:    {{ '✅ Running' if phpfpm_status.stdout == 'active' else '❌ ' + phpfpm_status.stdout }}"
+          - "│     Redis:      {{ '✅ Running (' + (redis_keys.stdout | default('0')) + ' keys)' if redis_status.stdout == 'active' else '❌ ' + redis_status.stdout }}"
+          - "│     Supervisor: {{ '✅ Running (' + supervisor_processes.stdout + ' processes)' if supervisor_status.stdout == 'active' else '❌ ' + supervisor_status.stdout }}"
+          - "│                                                                 │"
+          - "│  PM2 Processes: {{ pm2_list.stdout_lines | default(['none']) | length }}"
+          - "│     {{ pm2_list.stdout_lines | default(['none']) | join(', ') }}"
+          - "│                                                                 │"
+          - "│  Deployments: {{ all_deployments.stdout_lines | default(['none']) | length }} found"
+          - "│     {{ all_deployments.stdout_lines | default(['none']) | join(', ') }}"
+          - "│                                                                 │"
+          - "└─────────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # SECTION 2: DEPLOYMENT HEALTH (Only if dns_prefix is set)
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 SECTION 2: DEPLOYMENT HEALTH ({{ dns_prefix }})"
+      when: dns_prefix | length > 0
+
+    # Check deployment exists
+    - name: "🔍 Check deployment directory exists"
+      stat:
+        path: "{{ deploy_root }}"
+      register: deploy_exists
+      when: dns_prefix | length > 0
+
+    - name: "❌ Deployment not found"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║   ❌ DEPLOYMENT NOT FOUND: {{ dns_prefix }}"
+          - "║   Directory {{ deploy_root }} does not exist"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""
+      when: dns_prefix | length > 0 and not deploy_exists.stat.exists
+
+    # Backend Checks
+    - name: "🔧 Check Laravel version"
+      shell: cd {{ backend_path }} && php artisan --version 2>/dev/null || echo "Not installed"
+      register: laravel_version
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🔧 Check backend .env exists"
+      stat:
+        path: "{{ backend_path }}/.env"
+      register: backend_env
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    - name: "🔧 Test database connection"
+      shell: |
+        cd {{ backend_path }}
+        result=$(php artisan tinker --execute="try { DB::connection()->getPdo(); echo 'OK'; } catch(\Exception \$e) { echo 'Failed: ' . \$e->getMessage(); }" 2>/dev/null)
+        if [ -z "$result" ]; then
+          echo "Failed: No response"
+        else
+          echo "$result"
+        fi
+      register: db_connection
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🔧 Count Redis keys for deployment"
+      shell: redis-cli KEYS "{{ redis_prefix }}*" 2>/dev/null | wc -l || echo "0"
+      register: deployment_redis_keys
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    - name: "🔧 Check Horizon status"
+      shell: cd {{ backend_path }} && php artisan horizon:status 2>/dev/null || echo "Not running"
+      register: horizon_status
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🔧 Count failed jobs"
+      shell: cd {{ backend_path }} && php artisan queue:failed --no-interaction 2>/dev/null | tail -n +4 | wc -l || echo "0"
+      register: failed_jobs
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🔧 Check scheduler cron exists"
+      shell: crontab -l 2>/dev/null | grep -c "Laravel Scheduler - {{ dns_prefix }}" || echo "0"
+      register: scheduler_cron
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    - name: "🔧 Check backend health endpoint"
+      shell: curl -s -o /dev/null -w "%{http_code}" --max-time 10 https://{{ api_domain }}/ 2>/dev/null || echo "000"
+      register: backend_health
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    # Frontend Checks
+    - name: "🔧 Check PM2 process"
+      shell: pm2 jlist 2>/dev/null | jq -r '.[] | select(.name == "{{ dns_prefix }}-app") | .pm2_env.status' || echo "not found"
+      register: pm2_status
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      environment:
+        HOME: "/root"
+
+    - name: "🔧 Get PM2 memory usage"
+      shell: pm2 jlist 2>/dev/null | jq -r '.[] | select(.name == "{{ dns_prefix }}-app") | .monit.memory / 1024 / 1024 | floor | tostring + "MB"' || echo "N/A"
+      register: pm2_memory
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      environment:
+        HOME: "/root"
+
+    - name: "🔧 Get PM2 uptime"
+      shell: pm2 jlist 2>/dev/null | jq -r '.[] | select(.name == "{{ dns_prefix }}-app") | .pm2_env.pm_uptime' | xargs -I {} date -d @{} +"%Y-%m-%d %H:%M" 2>/dev/null || echo "N/A"
+      register: pm2_uptime
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      environment:
+        HOME: "/root"
+      ignore_errors: yes
+
+    - name: "🔧 Check frontend health endpoint"
+      shell: curl -s -o /dev/null -w "%{http_code}" --max-time 10 https://{{ app_domain }}/ 2>/dev/null || echo "000"
+      register: frontend_health
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    # SSL Checks
+    - name: "🔒 Check API SSL certificate expiry"
+      shell: |
+        echo | openssl s_client -servername {{ api_domain }} -connect {{ api_domain }}:443 2>/dev/null | \
+        openssl x509 -noout -enddate 2>/dev/null | \
+        cut -d= -f2 || echo "Not found"
+      register: ssl_api_expiry
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🔒 Check App SSL certificate expiry"
+      shell: |
+        echo | openssl s_client -servername {{ app_domain }} -connect {{ app_domain }}:443 2>/dev/null | \
+        openssl x509 -noout -enddate 2>/dev/null | \
+        cut -d= -f2 || echo "Not found"
+      register: ssl_app_expiry
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    # External Services - Cloudflare DNS
+    - name: "🌐 Check Cloudflare DNS - API record"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records?type=A&name={{ api_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        status_code: [200]
+      register: cf_api_dns
+      delegate_to: localhost
+      become: no
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "🌐 Check Cloudflare DNS - App record"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records?type=A&name={{ app_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        status_code: [200]
+      register: cf_app_dns
+      delegate_to: localhost
+      become: no
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+      ignore_errors: yes
+
+    # Recent Errors
+    - name: "📋 Check recent backend errors"
+      shell: |
+        if [ -f {{ backend_path }}/storage/logs/laravel.log ]; then
+          grep -c "ERROR\|CRITICAL" {{ backend_path }}/storage/logs/laravel.log 2>/dev/null || echo "0"
+        else
+          echo "No log file"
+        fi
+      register: backend_errors
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    - name: "📋 Check recent PM2 errors"
+      shell: |
+        if [ -f {{ frontend_path }}/logs/pm2-error.log ]; then
+          wc -l < {{ frontend_path }}/logs/pm2-error.log 2>/dev/null || echo "0"
+        else
+          echo "No log file"
+        fi
+      register: frontend_errors
+      changed_when: false
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    - name: "✅ DEPLOYMENT HEALTH SUMMARY"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────────┐"
+          - "│  🔍 DEPLOYMENT: {{ dns_prefix | upper }}"
+          - "├─────────────────────────────────────────────────────────────────┤"
+          - "│                                                                 │"
+          - "│  Backend:                                                       │"
+          - "│     Laravel:    {{ laravel_version.stdout | default('N/A') }}"
+          - "│     .env:       {{ '✅ Exists' if backend_env.stat.exists else '❌ Missing' }}"
+          - "│     Database:   {{ '✅ Connected' if (db_connection.stdout | default('')) == 'OK' else '⚠️ ' + (db_connection.stdout | default('Check failed') | truncate(30, True)) }}"
+          - "│     Redis:      ✅ {{ deployment_redis_keys.stdout | default('0') }} keys"
+          - "│     Horizon:    {{ '✅ Running' if 'running' in (horizon_status.stdout | default('')) else '⚠️ ' + (horizon_status.stdout | default('Unknown')) }}"
+          - "│     Failed Jobs: {{ failed_jobs.stdout | default('0') }}"
+          - "│     Scheduler:  {{ '✅ Cron installed' if (scheduler_cron.stdout | default('0')) | int > 0 else '❌ No cron' }}"
+          - "│     Health:     {{ '✅ HTTP ' + backend_health.stdout if (backend_health.stdout | default('000')) | int < 500 and (backend_health.stdout | default('000')) | int > 0 else '❌ HTTP ' + (backend_health.stdout | default('000')) }}"
+          - "│                                                                 │"
+          - "│  Frontend:                                                      │"
+          - "│     PM2:        {{ '✅ ' + pm2_status.stdout if pm2_status.stdout == 'online' else '❌ ' + (pm2_status.stdout | default('not found')) }}"
+          - "│     Memory:     {{ pm2_memory.stdout | default('N/A') }}"
+          - "│     Health:     {{ '✅ HTTP ' + frontend_health.stdout if (frontend_health.stdout | default('000')) | int < 500 and (frontend_health.stdout | default('000')) | int > 0 else '❌ HTTP ' + (frontend_health.stdout | default('000')) }}"
+          - "│                                                                 │"
+          - "│  SSL Certificates:                                              │"
+          - "│     API:        {{ ssl_api_expiry.stdout | default('Not found') }}"
+          - "│     App:        {{ ssl_app_expiry.stdout | default('Not found') }}"
+          - "│                                                                 │"
+          - "│  External Services:                                             │"
+          - "│     Cloudflare: {{ '✅ API + App DNS' if (cf_api_dns.json.result | default([]) | length > 0) and (cf_app_dns.json.result | default([]) | length > 0) else '⚠️ ' + ('API: ' + ('✅' if (cf_api_dns.json.result | default([]) | length > 0) else '❌') + ' App: ' + ('✅' if (cf_app_dns.json.result | default([]) | length > 0) else '❌')) }}"
+          - "│                                                                 │"
+          - "│  Errors:                                                        │"
+          - "│     Backend:    {{ (backend_errors.stdout | default('0')) if (backend_errors.stdout | default('0')) != 'No log file' else '⚪ No log file' }}"
+          - "│     Frontend:   {{ (frontend_errors.stdout | default('0')) + ' lines' if (frontend_errors.stdout | default('0')) != 'No log file' else '⚪ No log file' }}"
+          - "│                                                                 │"
+          - "│  URLs:                                                          │"
+          - "│     API: https://{{ api_domain }}"
+          - "│     App: https://{{ app_domain }}"
+          - "│                                                                 │"
+          - "└─────────────────────────────────────────────────────────────────┘"
+          - ""
+      when: dns_prefix | length > 0 and deploy_exists.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # SECTION 3: ALL DEPLOYMENTS QUICK CHECK (Only if no dns_prefix)
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 SECTION 3: ALL DEPLOYMENTS QUICK CHECK"
+      when: dns_prefix | length == 0
+
+    - name: "🔍 Quick health check for each deployment"
+      shell: |
+        echo "Deployment: {{ item }}"
+        # Check backend
+        if [ -f /var/www/{{ item }}/api/artisan ]; then
+          backend_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 https://{{ item }}-api.staging.example.com/ 2>/dev/null || echo "000")
+          echo "  Backend: HTTP $backend_http"
+        else
+          echo "  Backend: No Laravel found"
+        fi
+        # Check frontend PM2
+        pm2_status=$(pm2 jlist 2>/dev/null | jq -r '.[] | select(.name == "{{ item }}-app") | .pm2_env.status' || echo "not found")
+        echo "  Frontend PM2: $pm2_status"
+        # Check frontend HTTP
+        frontend_http=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 https://{{ item }}-app.staging.example.com/ 2>/dev/null || echo "000")
+        echo "  Frontend: HTTP $frontend_http"
+      register: deployment_checks
+      loop: "{{ all_deployments.stdout_lines }}"
+      when: dns_prefix | length == 0 and all_deployments.stdout != 'none'
+      changed_when: false
+      environment:
+        HOME: "/root"
+
+    - name: "✅ ALL DEPLOYMENTS STATUS"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────────┐"
+          - "│  📋 ALL DEPLOYMENTS STATUS                                      │"
+          - "├─────────────────────────────────────────────────────────────────┤"
+          - "{% for result in deployment_checks.results | default([]) %}"
+          - "│  {{ result.stdout | default('No data') | indent(2) }}"
+          - "│                                                                 │"
+          - "{% endfor %}"
+          - "└─────────────────────────────────────────────────────────────────┘"
+          - ""
+      when: dns_prefix | length == 0 and all_deployments.stdout != 'none'
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "🎉 DIAGNOSTICS COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   ✅ DIAGNOSTICS COMPLETE                                        ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   🖥️  Server:  {{ inventory_hostname }}"
+          - "║   📍 Mode:    {{ 'Specific: ' + dns_prefix if dns_prefix else 'Server + All Deployments' }}"
+          - "║                                                                  ║"
+          - "║   💡 Tips:                                                       ║"
+          - "║      • Run with -e dns_prefix=XXX for detailed deployment check  ║"
+          - "║      • Check logs: /var/www/XXX/api/storage/logs/               ║"
+          - "║      • PM2 logs: pm2 logs XXX-app                               ║"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""

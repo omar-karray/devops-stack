@@ -1,0 +1,23 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# Smallstep SSH Certificate Role - Default Variables
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# Smallstep CA configuration
+step_ca_url: "http://step-ca:9000"
+step_ca_provisioner: "ACME"
+
+# Certificate configuration
+cert_ttl: "30m"              # Certificate validity: 5m, 30m, 1h, 24h
+cert_principal: "root"       # SSH user (root, deploy, ubuntu, etc.)
+cert_key_path: "/tmp/deploy_key"
+cert_path: "/tmp/deploy_cert"
+
+# Certificate type
+cert_type: "host"            # host or user certificate
+
+# Additional principals (optional)
+cert_additional_principals: []
+
+# Force regeneration even if certificate exists
+cert_force_regen: false

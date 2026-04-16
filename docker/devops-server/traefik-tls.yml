@@ -1,0 +1,24 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════
+# Traefik TLS Configuration - Self-Signed Certificates
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# This file configures Traefik to use self-signed certificates for HTTPS
+# on VPN-only DevOps services.
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+tls:
+  certificates:
+    # Default self-signed certificate for all services
+    - certFile: /etc/traefik/certs/devops.crt
+      keyFile: /etc/traefik/certs/devops.key
+
+  options:
+    default:
+      minVersion: VersionTLS12
+      cipherSuites:
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+      sniStrict: false

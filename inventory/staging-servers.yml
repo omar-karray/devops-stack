@@ -1,0 +1,25 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# INVENTORY: Staging Servers Only
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Use this for playbooks that target ONLY staging servers
+# Example: deploy-staging.yml, test-staging.yml
+#
+# Usage:
+#   ansible-playbook -i inventory/staging-servers.yml playbooks/test-devops-connectivity.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+all:
+  vars:
+    ansible_user: root
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
+
+  children:
+    staging:
+      hosts:
+        staging-server:
+          ansible_host: 10.0.0.2
+          vpn_fqdn: staging.vpn.internal
+          forge_site: staging.example.com

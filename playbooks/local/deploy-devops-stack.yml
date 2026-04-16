@@ -1,0 +1,338 @@
+---
+# Deploy DevOps Stack (Traefik + Cloudflare Tunnel + Infisical + Semaphore)
+#
+# Prerequisites:
+#   1. Run scripts/setup-cloudflare-tunnel.sh first to get CF_TUNNEL_TOKEN
+#   2. Set required environment variables (first run only)
+#
+# Usage:
+#   ansible-playbook playbooks/local/deploy-devops-stack.yml
+#
+# Docker Compose Source:
+#   The playbook copies devops-stack/docker/devops-server/docker-compose.prod.yml
+#   This file is the SOURCE OF TRUTH - edit it directly, not the playbook.
+#
+# Required Variables (via -e or environment):
+#   - cf_tunnel_token: Cloudflare Tunnel token
+#
+# Optional Variables (via -e or environment):
+#   SMTP_HOST - SMTP server (default: empty, set to smtp.eu.mailgun.org for EU Mailgun)
+#   SMTP_PORT - SMTP port (default: 587)
+#   SMTP_USERNAME - SMTP username (default: empty)
+#   SMTP_PASSWORD - SMTP password (default: empty)
+#   SMTP_FROM_ADDRESS - From email address (default: devops@example.com)
+#   SMTP_FROM_NAME - From name (default: Infisical)
+#   SMTP_REQUIRE_TLS - Require TLS (default: true)
+#
+# SAFE TO RE-RUN:
+#   - .env file is only created on first run
+#   - Existing passwords are preserved (won't be overwritten)
+#   - Docker compose will only restart changed services
+#   - SMTP vars in docker-compose.yml use ${VAR:-default} syntax (optional)
+
+- name: Deploy DevOps Stack to Server
+  hosts: devops
+  become: yes
+  
+  vars:
+    stack_dir: /opt/devops-stack
+    cf_tunnel_token: "{{ lookup('env', 'CF_TUNNEL_TOKEN') }}"
+    
+    # Infisical Configuration
+    infisical_encryption_key: "{{ lookup('env', 'INFISICAL_ENCRYPTION_KEY') | default(lookup('password', '/dev/null length=32 chars=ascii_letters,digits'), true) }}"
+    postgres_password: "{{ lookup('env', 'POSTGRES_PASSWORD') | default(lookup('password', '/dev/null length=24 chars=ascii_letters,digits'), true) }}"
+    redis_password: "{{ lookup('env', 'REDIS_PASSWORD') | default(lookup('password', '/dev/null length=24 chars=ascii_letters,digits'), true) }}"
+    
+    # Semaphore Configuration
+    semaphore_admin_password: "{{ lookup('env', 'SEMAPHORE_ADMIN_PASSWORD') | default(lookup('password', '/dev/null length=16 chars=ascii_letters,digits'), true) }}"
+    semaphore_admin_email: "{{ lookup('env', 'SEMAPHORE_ADMIN_EMAIL') | default('admin@example.com', true) }}"
+    semaphore_db_password: "{{ lookup('env', 'SEMAPHORE_DB_PASSWORD') | default(lookup('password', '/dev/null length=24 chars=ascii_letters,digits'), true) }}"
+    
+    # Infisical Machine Identity (for Ansible playbooks to access secrets)
+    infisical_client_id: "{{ lookup('env', 'INFISICAL_CLIENT_ID') | default('', true) }}"
+    infisical_client_secret: "{{ lookup('env', 'INFISICAL_CLIENT_SECRET') | default('', true) }}"
+    infisical_org_id: "{{ lookup('env', 'INFISICAL_ORG_ID') | default('', true) }}"
+    
+    # SMTP Configuration (Optional - for Infisical email features)
+    smtp_host: "{{ lookup('env', 'SMTP_HOST') | default('', true) }}"
+    smtp_port: "{{ lookup('env', 'SMTP_PORT') | default('587', true) }}"
+    smtp_username: "{{ lookup('env', 'SMTP_USERNAME') | default('', true) }}"
+    smtp_password: "{{ lookup('env', 'SMTP_PASSWORD') | default('', true) }}"
+    smtp_from_address: "{{ lookup('env', 'SMTP_FROM_ADDRESS') | default('devops@example.com', true) }}"
+    smtp_from_name: "{{ lookup('env', 'SMTP_FROM_NAME') | default('Infisical', true) }}"
+    smtp_require_tls: "{{ lookup('env', 'SMTP_REQUIRE_TLS') | default('true', true) }}"
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════
+    # VALIDATION
+    # ═══════════════════════════════════════════════════════════════
+    - name: Validate Cloudflare Tunnel token
+      assert:
+        that:
+          - cf_tunnel_token | length > 0
+        fail_msg: |
+          ❌ CF_TUNNEL_TOKEN is required!
+          
+          Run the setup script first:
+            ./scripts/setup-cloudflare-tunnel.sh
+          
+          Then source the output:
+            source /tmp/cloudflare-tunnel.env
+
+    - name: Display deployment info
+      debug:
+        msg: |
+          🚀 Deploying DevOps Stack
+          ══════════════════════════════════════
+          Target: {{ inventory_hostname }}
+          Stack Dir: {{ stack_dir }}
+          
+          Services:
+            • Traefik (reverse proxy)
+            • cloudflared (Cloudflare Tunnel)
+            • Infisical (secrets management)
+            • Semaphore UI (Ansible automation)
+
+    # ═══════════════════════════════════════════════════════════════
+    # INSTALL DOCKER
+    # ═══════════════════════════════════════════════════════════════
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      ignore_errors: yes
+      changed_when: false
+
+    - name: Install Docker prerequisites
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+        state: present
+        update_cache: yes
+      when: docker_check.rc != 0
+
+    - name: Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+      when: docker_check.rc != 0
+
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+      when: docker_check.rc != 0
+
+    - name: Install Docker
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+        update_cache: yes
+      when: docker_check.rc != 0
+
+    - name: Start and enable Docker
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    # ═══════════════════════════════════════════════════════════════
+    # PREPARE DIRECTORIES
+    # ═══════════════════════════════════════════════════════════════
+    - name: Create stack directory
+      file:
+        path: "{{ stack_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Create subdirectories
+      file:
+        path: "{{ stack_dir }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - traefik
+        - infisical
+        - semaphore
+        - portainer
+        - data/postgres
+        - data/redis
+        - data/semaphore
+        - data/portainer
+
+    - name: Fix Semaphore data directory permissions (user 1001)
+      file:
+        path: "{{ stack_dir }}/data/semaphore"
+        state: directory
+        mode: '0777'
+        owner: '1001'
+        group: '1001'
+
+    # ═══════════════════════════════════════════════════════════════
+    # CREATE CONFIGURATION FILES
+    # ═══════════════════════════════════════════════════════════════
+    - name: Copy docker-compose.yml from source of truth
+      copy:
+        src: "{{ playbook_dir }}/../../docker/devops-server/docker-compose.prod.yml"
+        dest: "{{ stack_dir }}/docker-compose.yml"
+        mode: '0644'
+
+    - name: Check if .env file already exists
+      stat:
+        path: "{{ stack_dir }}/.env"
+      register: env_file_stat
+
+    - name: Create .env file (only if not exists - preserves existing passwords)
+      copy:
+        dest: "{{ stack_dir }}/.env"
+        mode: '0600'
+        content: |
+          # DevOps Stack Environment Variables
+          # Generated by Ansible - DO NOT COMMIT
+          
+          # Cloudflare Tunnel
+          CF_TUNNEL_TOKEN={{ cf_tunnel_token }}
+          
+          # Infisical
+          INFISICAL_ENCRYPTION_KEY={{ infisical_encryption_key }}
+          
+          # PostgreSQL (Infisical)
+          POSTGRES_PASSWORD={{ postgres_password }}
+          
+          # Redis (Infisical)
+          REDIS_PASSWORD={{ redis_password }}
+          
+          # Semaphore
+          SEMAPHORE_ADMIN_EMAIL={{ semaphore_admin_email }}
+          SEMAPHORE_ADMIN_PASSWORD={{ semaphore_admin_password }}
+          SEMAPHORE_DB_PASSWORD={{ semaphore_db_password }}
+          
+          # Infisical Machine Identity (for Ansible playbooks to access secrets)
+          INFISICAL_CLIENT_ID={{ infisical_client_id }}
+          INFISICAL_CLIENT_SECRET={{ infisical_client_secret }}
+          INFISICAL_ORG_ID={{ infisical_org_id }}
+          
+          # SMTP (Optional - for Infisical email features)
+          SMTP_HOST={{ smtp_host }}
+          SMTP_PORT={{ smtp_port }}
+          SMTP_USERNAME={{ smtp_username }}
+          SMTP_PASSWORD={{ smtp_password }}
+          SMTP_FROM_ADDRESS={{ smtp_from_address }}
+          SMTP_FROM_NAME={{ smtp_from_name }}
+          SMTP_REQUIRE_TLS={{ smtp_require_tls }}
+      when: not env_file_stat.stat.exists
+
+    - name: Notify if .env already exists
+      debug:
+        msg: "ℹ️  .env file already exists - preserving existing passwords (safe re-run)"
+      when: env_file_stat.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════
+    # DEPLOY STACK
+    # ═══════════════════════════════════════════════════════════════
+    - name: Pull latest images
+      command: docker compose pull
+      args:
+        chdir: "{{ stack_dir }}"
+      changed_when: true
+
+    - name: Start stack
+      command: docker compose up -d
+      args:
+        chdir: "{{ stack_dir }}"
+      register: compose_up
+      changed_when: "'Started' in compose_up.stdout or 'Created' in compose_up.stdout"
+
+    - name: Wait for services to be healthy
+      pause:
+        seconds: 30
+        prompt: "⏳ Waiting for services to start..."
+
+    # ═══════════════════════════════════════════════════════════════
+    # CLEANUP - Keep Docker installation clean
+    # ═══════════════════════════════════════════════════════════════
+    - name: Remove stopped containers
+      command: docker container prune -f
+      register: container_prune
+      changed_when: "'Deleted Containers' in container_prune.stdout or 'Total reclaimed space' in container_prune.stdout"
+
+    - name: Remove dangling images
+      command: docker image prune -f
+      register: image_prune
+      changed_when: "'Deleted Images' in image_prune.stdout or 'Total reclaimed space' in image_prune.stdout"
+
+    - name: Remove unused images (not used by any container)
+      command: docker image prune -a -f --filter "until=24h"
+      register: image_prune_all
+      changed_when: "'Total reclaimed space' in image_prune_all.stdout"
+
+    - name: Remove unused networks
+      command: docker network prune -f
+      register: network_prune
+      changed_when: "'Deleted Networks' in network_prune.stdout"
+
+    - name: Remove unused volumes (careful - only dangling)
+      command: docker volume prune -f
+      register: volume_prune
+      changed_when: "'Total reclaimed space' in volume_prune.stdout"
+
+    - name: Display cleanup results
+      debug:
+        msg: |
+          🧹 Docker Cleanup Results:
+            Containers: {{ container_prune.stdout_lines | default([]) | select('search', 'reclaimed') | list | join(', ') or 'Nothing to clean' }}
+            Images: {{ image_prune_all.stdout_lines | default([]) | select('search', 'reclaimed') | list | join(', ') or 'Nothing to clean' }}
+            Networks: {{ network_prune.stdout_lines | default([]) | length }} cleaned
+            Volumes: {{ volume_prune.stdout_lines | default([]) | select('search', 'reclaimed') | list | join(', ') or 'Nothing to clean' }}
+
+    - name: Check service status
+      command: docker compose ps --format json
+      args:
+        chdir: "{{ stack_dir }}"
+      register: compose_status
+      changed_when: false
+
+    - name: Display service status
+      debug:
+        msg: |
+          
+          ════════════════════════════════════════════════════════════════
+          ✅ DEVOPS STACK DEPLOYED SUCCESSFULLY
+          ════════════════════════════════════════════════════════════════
+          
+          🌐 Services Available:
+          
+            Infisical:    https://devops-infisical.example.com
+            Semaphore:    https://devops-semaphore.example.com
+            Portainer:    https://devops-portainer.example.com
+            Traefik:      https://devops-traefik.example.com
+          
+          🔐 Credentials:
+          
+            Semaphore Admin:
+              Email:    {{ semaphore_admin_email }}
+              Password: {{ semaphore_admin_password }}
+          
+            Infisical: Create account on first login
+          
+          📁 Stack Location: {{ stack_dir }}
+          
+          🔧 Useful Commands:
+          
+            # View logs
+            docker compose -f {{ stack_dir }}/docker-compose.yml logs -f
+            
+            # Restart stack
+            docker compose -f {{ stack_dir }}/docker-compose.yml restart
+            
+            # Stop stack
+            docker compose -f {{ stack_dir }}/docker-compose.yml down
+          
+          ════════════════════════════════════════════════════════════════

@@ -1,0 +1,259 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════
+# Initialize DevOps Stack Environment Variables
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Securely initialize /opt/devops-stack/.env file with all
+#             required environment variables for DevOps services
+#
+# 🔒 Security:
+#   - Prompts for sensitive values (never stored in playbook)
+#   - Sets proper file permissions (600, root:root)
+#   - Validates all required variables are present
+#   - Generates strong random passwords if needed
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/initialize-devops-env.yml
+#
+# Prerequisites:
+#   - DevOps server accessible via SSH
+#   - /opt/devops-stack/ directory exists
+#   - Have values ready from Bitwarden
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Initialize DevOps Environment Variables"
+  hosts: devops
+  become: yes
+  gather_facts: yes
+
+  vars_prompt:
+    - name: postgres_password
+      prompt: "PostgreSQL Password (or press Enter to generate)"
+      private: yes
+      
+    - name: redis_password
+      prompt: "Redis Password (or press Enter to generate)"
+      private: yes
+      
+    - name: infisical_encryption_key
+      prompt: "Infisical Encryption Key (or press Enter to generate)"
+      private: yes
+      
+    - name: semaphore_db_password
+      prompt: "Semaphore DB Password (or press Enter to generate)"
+      private: yes
+      
+    - name: semaphore_admin_email
+      prompt: "Semaphore Admin Email"
+      private: no
+      
+    - name: semaphore_admin_password
+      prompt: "Semaphore Admin Password (or press Enter to generate)"
+      private: yes
+      
+    - name: infisical_client_id
+      prompt: "Infisical Client ID (leave empty if not yet created)"
+      private: no
+      default: ""
+      
+    - name: infisical_client_secret
+      prompt: "Infisical Client Secret (leave empty if not yet created)"
+      private: yes
+      default: ""
+      
+    - name: infisical_org_id
+      prompt: "Infisical Organization ID (leave empty if not yet created)"
+      private: no
+      default: ""
+
+  tasks:
+    - name: "ℹ️ Initialization Overview"
+      debug:
+        msg:
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   🔐 DEVOPS ENVIRONMENT INITIALIZATION                        ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "This will create /opt/devops-stack/.env with:"
+          - "  • Database passwords"
+          - "  • Encryption keys"
+          - "  • Admin credentials"
+          - "  • Machine identity (if provided)"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Generate Random Values if Not Provided
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🎲 Generate PostgreSQL password (if empty)"
+      shell: openssl rand -base64 32 | tr -d '/+='
+      register: generated_postgres_password
+      when: postgres_password == ""
+      changed_when: false
+      delegate_to: localhost
+
+    - name: "🎲 Generate Redis password (if empty)"
+      shell: openssl rand -base64 32 | tr -d '/+='
+      register: generated_redis_password
+      when: redis_password == ""
+      changed_when: false
+      delegate_to: localhost
+
+    - name: "🎲 Generate Infisical encryption key (if empty)"
+      shell: openssl rand -hex 16
+      register: generated_infisical_key
+      when: infisical_encryption_key == ""
+      changed_when: false
+      delegate_to: localhost
+
+    - name: "🎲 Generate Semaphore DB password (if empty)"
+      shell: openssl rand -base64 32 | tr -d '/+='
+      register: generated_semaphore_password
+      when: semaphore_db_password == ""
+      changed_when: false
+      delegate_to: localhost
+
+    - name: "🎲 Generate Semaphore admin password (if empty)"
+      shell: openssl rand -base64 24 | tr -d '/+='
+      register: generated_admin_password
+      when: semaphore_admin_password == ""
+      changed_when: false
+      delegate_to: localhost
+
+    # ═══════════════════════════════════════════════════════════════
+    # Set Facts for All Variables
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📝 Set final values"
+      set_fact:
+        final_postgres_password: "{{ postgres_password if postgres_password != '' else generated_postgres_password.stdout }}"
+        final_redis_password: "{{ redis_password if redis_password != '' else generated_redis_password.stdout }}"
+        final_infisical_key: "{{ infisical_encryption_key if infisical_encryption_key != '' else generated_infisical_key.stdout }}"
+        final_semaphore_db_password: "{{ semaphore_db_password if semaphore_db_password != '' else generated_semaphore_password.stdout }}"
+        final_admin_password: "{{ semaphore_admin_password if semaphore_admin_password != '' else generated_admin_password.stdout }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Backup Existing .env (if exists)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Check if .env already exists"
+      stat:
+        path: /opt/devops-stack/.env
+      register: existing_env
+
+    - name: "💾 Backup existing .env"
+      copy:
+        src: /opt/devops-stack/.env
+        dest: "/opt/devops-stack/.env.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+        mode: '0600'
+      when: existing_env.stat.exists
+
+    - name: "📊 Backup status"
+      debug:
+        msg: "{% if existing_env.stat.exists %}✅ Existing .env backed up{% else %}ℹ️ No existing .env found{% endif %}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Create .env File
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📝 Create .env file"
+      copy:
+        dest: /opt/devops-stack/.env
+        mode: '0600'
+        owner: root
+        group: root
+        content: |
+          # ═══════════════════════════════════════════════════════════════════════════
+          # DevOps Stack - Environment Variables
+          # ═══════════════════════════════════════════════════════════════════════════
+          # Generated: {{ ansible_date_time.iso8601 }}
+          # DO NOT COMMIT THIS FILE TO VERSION CONTROL
+          # ═══════════════════════════════════════════════════════════════════════════
+
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          # INFISICAL - Secrets Management
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          POSTGRES_PASSWORD={{ final_postgres_password }}
+          REDIS_PASSWORD={{ final_redis_password }}
+          INFISICAL_ENCRYPTION_KEY={{ final_infisical_key }}
+          INFISICAL_CLIENT_ID={{ infisical_client_id }}
+          INFISICAL_CLIENT_SECRET={{ infisical_client_secret }}
+          INFISICAL_ORG_ID={{ infisical_org_id }}
+          INFISICAL_API_URL=https://devops-infisical.example.com
+
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          # SEMAPHORE - Ansible Automation
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          SEMAPHORE_DB_PASSWORD={{ final_semaphore_db_password }}
+          SEMAPHORE_ADMIN_EMAIL={{ semaphore_admin_email }}
+          SEMAPHORE_ADMIN_PASSWORD={{ final_admin_password }}
+
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          # SMTP - Email (Optional)
+          # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          SMTP_HOST=
+          SMTP_PORT=587
+          SMTP_USERNAME=
+          SMTP_PASSWORD=
+          SMTP_FROM_ADDRESS=devops@example.com
+          SMTP_FROM_NAME=Infisical
+          SMTP_REQUIRE_TLS=true
+
+    - name: "✅ File created"
+      debug:
+        msg: "✅ /opt/devops-stack/.env created with secure permissions (600)"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Verify Permissions
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Verify .env permissions"
+      stat:
+        path: /opt/devops-stack/.env
+      register: env_file_stat
+
+    - name: "📊 Permission verification"
+      debug:
+        msg:
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "🔒 FILE PERMISSIONS"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "File: /opt/devops-stack/.env"
+          - "Owner: {{ env_file_stat.stat.pw_name }}:{{ env_file_stat.stat.gr_name }}"
+          - "Permissions: {{ env_file_stat.stat.mode }}"
+          - "✅ Secure: {% if env_file_stat.stat.mode == '0600' %}Yes{% else %}No (should be 0600){% endif %}"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Display Generated Credentials
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 IMPORTANT: Save Generated Credentials"
+      debug:
+        msg:
+          - ""
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   ⚠️  SAVE THESE CREDENTIALS TO BITWARDEN NOW!               ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "🔐 Generated Credentials:"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "{% if postgres_password == '' %}PostgreSQL Password: {{ final_postgres_password }}{% endif %}"
+          - "{% if redis_password == '' %}Redis Password: {{ final_redis_password }}{% endif %}"
+          - "{% if infisical_encryption_key == '' %}Infisical Encryption Key: {{ final_infisical_key }}{% endif %}"
+          - "{% if semaphore_db_password == '' %}Semaphore DB Password: {{ final_semaphore_db_password }}{% endif %}"
+          - "{% if semaphore_admin_password == '' %}Semaphore Admin Password: {{ final_admin_password }}{% endif %}"
+          - "Semaphore Admin Email: {{ semaphore_admin_email }}"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - ""
+          - "📝 Next Steps:"
+          - "1. Save all credentials to Bitwarden immediately"
+          - "2. Deploy stack: cd /opt/devops-stack && docker compose up -d"
+          - "3. Login to Infisical: https://devops-infisical.example.com"
+          - "4. Create Machine Identity in Infisical"
+          - "5. Update .env with machine identity values"
+          - "6. Restart Semaphore: docker compose restart semaphore"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

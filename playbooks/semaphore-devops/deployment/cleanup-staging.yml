@@ -1,0 +1,581 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# CLEANUP STAGING DEPLOYMENT
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Completely removes a staging deployment in reverse order of creation.
+#
+# PHASES:
+#   PHASE 1: SERVICES
+#   ├── Stop PM2 process
+#   └── Stop Horizon via Supervisor
+#
+#   PHASE 2: CACHE (Redis)
+#   └── Flush ALL Redis keys by prefix (cache, sessions, queues, Horizon)
+#
+#   PHASE 3: SERVER CONFIGS
+#   ├── Remove Nginx configs (sites-available + sites-enabled)
+#   ├── Remove PHP-FPM pool config
+#   ├── Remove Supervisor/Horizon config
+#   ├── Remove Laravel scheduler cron job
+#   └── Reload services (Nginx, PHP-FPM, Supervisor)
+#
+#   PHASE 4: SSL CERTIFICATES
+#   └── Delete Let's Encrypt certificates via certbot
+#
+#   PHASE 5: DEPLOYMENT FILES
+#   └── Remove deployment directory (/var/www/{{ dns_prefix }}/)
+#
+#   PHASE 6: DNS RECORDS
+#   └── Delete Cloudflare A records (API + App)
+#
+#   PHASE 7: SECRETS
+#   └── Delete Infisical project
+#
+# REQUIRED VARIABLES:
+#   - dns_prefix: The deployment prefix (e.g., "feat-1234")
+#
+# USAGE:
+#   ansible-playbook cleanup-staging.yml -e dns_prefix=feat-1234
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "Cleanup Staging Deployment"
+  hosts: "{{ target_hosts | default('staging') }}"
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Domains
+    api_domain: "{{ dns_prefix }}-api.staging.example.com"
+    app_domain: "{{ dns_prefix }}-app.staging.example.com"
+    
+    # Paths
+    deploy_root: "/var/www/{{ dns_prefix }}"
+    backend_path: "{{ deploy_root }}/api"
+    frontend_path: "{{ deploy_root }}/app"
+    
+    # PHP version
+    php_version: "8.3"
+    
+    # Infisical
+    infisical_url: "{{ lookup('env', 'INFISICAL_API_URL') | default('https://devops-infisical.example.com') }}"
+    infisical_project_name: "{{ dns_prefix }}-staging"
+    
+    # Cloudflare
+    cloudflare_zone_id: "{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}"
+    cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+    
+    # Redis (same prefix pattern as deploy-staging.yml)
+    redis_prefix: "{{ dns_prefix | replace('-', '') }}_"
+
+  tasks:
+    # ─────────────────────────────────────────────────────────────────────────
+    # VALIDATION
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "🛑 Validate required variables"
+      assert:
+        that:
+          - dns_prefix is defined and dns_prefix | length > 0
+        fail_msg: |
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ❌ MISSING REQUIRED VARIABLE                                 ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   This playbook requires:                                      ║
+          ║                                                                ║
+          ║   • dns_prefix  (e.g., "feat-1234")                             ║
+          ║                                                                ║
+          ║   Usage:                                                       ║
+          ║   -e dns_prefix=feat-1234                                       ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PRE-CHECK: VERIFY DEPLOYMENT EXISTS
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "🔍 Check if deployment directory exists"
+      stat:
+        path: "{{ deploy_root }}"
+      register: deploy_dir_check
+
+    - name: "🔍 Check if PM2 process exists"
+      shell: pm2 jlist | jq -r '.[] | select(.name == "{{ dns_prefix }}-app") | .name' 2>/dev/null || true
+      register: pm2_check
+      changed_when: false
+      environment:
+        HOME: "/root"
+
+    - name: "🔍 Check if Nginx config exists"
+      stat:
+        path: "/etc/nginx/sites-available/{{ api_domain }}"
+      register: nginx_check
+
+    - name: "🔍 Check if DNS records exist (API)"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records?name={{ api_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        return_content: yes
+      register: dns_api_check
+      delegate_to: localhost
+      become: no
+      ignore_errors: yes
+
+    - name: "🔍 Check if Infisical project exists"
+      block:
+        - name: "🔑 Authenticate with Infisical for pre-check"
+          uri:
+            url: "{{ infisical_url }}/api/v1/auth/universal-auth/login"
+            method: POST
+            headers:
+              Content-Type: "application/json"
+            body_format: json
+            body:
+              clientId: "{{ lookup('env', 'INFISICAL_CLIENT_ID') }}"
+              clientSecret: "{{ lookup('env', 'INFISICAL_CLIENT_SECRET') }}"
+            validate_certs: false
+          register: infisical_precheck_auth
+          no_log: true
+          delegate_to: localhost
+          become: no
+
+        - name: "📋 List Infisical projects for pre-check"
+          uri:
+            url: "{{ infisical_url }}/api/v1/projects"
+            method: GET
+            headers:
+              Authorization: "Bearer {{ infisical_precheck_auth.json.accessToken }}"
+            validate_certs: false
+          register: infisical_precheck_projects
+          delegate_to: localhost
+          become: no
+      ignore_errors: yes
+
+    - name: "📊 Set deployment existence facts"
+      set_fact:
+        has_deploy_dir: "{{ deploy_dir_check.stat.exists | default(false) }}"
+        has_pm2_process: "{{ pm2_check.stdout | length > 0 }}"
+        has_nginx_config: "{{ nginx_check.stat.exists | default(false) }}"
+        has_dns_records: "{{ (dns_api_check.json.result | default([])) | length > 0 }}"
+        has_infisical_project: "{{ (infisical_precheck_projects.json.projects | default([]) | selectattr('name', 'equalto', infisical_project_name) | list | length) > 0 }}"
+
+    - name: "📊 Calculate if any resources exist"
+      set_fact:
+        deployment_exists: "{{ has_deploy_dir or has_pm2_process or has_nginx_config or has_dns_records or has_infisical_project }}"
+
+    - name: "⚠️ Cleanup Starting"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   ⚠️  STAGING CLEANUP                                            ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📦 Deployment:  {{ dns_prefix | upper }}"
+          - "║   🖥️  Server:      {{ inventory_hostname }}"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   🔍 Found resources:                                            ║"
+          - "║      Directory:   {{ '✅ Found' if has_deploy_dir else '❌ Not found' }}"
+          - "║      PM2:         {{ '✅ Found' if has_pm2_process else '❌ Not found' }}"
+          - "║      Nginx:       {{ '✅ Found' if has_nginx_config else '❌ Not found' }}"
+          - "║      DNS:         {{ '✅ Found' if has_dns_records else '❌ Not found' }}"
+          - "║      Infisical:   {{ '✅ Found' if has_infisical_project else '❌ Not found' }}"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📋 Phases:                                                     ║"
+          - "║      1. Services    → Stop PM2, Horizon                         ║"
+          - "║      2. Cache       → Flush Redis keys                          ║"
+          - "║      3. Configs     → Nginx, PHP-FPM, Supervisor, Cron          ║"
+          - "║      4. SSL         → Let's Encrypt certificates                ║"
+          - "║      5. Files       → Deployment directory                      ║"
+          - "║      6. DNS         → Cloudflare records                        ║"
+          - "║      7. Secrets     → Infisical project                         ║"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 1: SERVICES
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 1: SERVICES"
+
+    - name: "🛑 Stop and delete PM2 process"
+      shell: |
+        pm2 delete {{ dns_prefix }}-app 2>/dev/null || true
+        pm2 save
+      environment:
+        HOME: "/root"
+      ignore_errors: yes
+      register: pm2_stop
+
+    - name: "🛑 Stop Horizon via Supervisor"
+      shell: |
+        supervisorctl stop {{ dns_prefix }}-horizon 2>/dev/null || true
+      ignore_errors: yes
+      register: horizon_stop
+
+    - name: "✅ PHASE 1 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 1: SERVICES                                       │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  PM2:      {{ '✅ Stopped' if has_pm2_process else '⚪ Not found' }}"
+          - "│  Horizon:  {{ '✅ Stopped' if has_nginx_config else '⚪ Not found' }}"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 2: CACHE (Redis)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 2: CACHE"
+
+    - name: "🔍 Count Redis keys with deployment prefix"
+      shell: |
+        redis-cli KEYS "{{ redis_prefix }}*" 2>/dev/null | wc -l || echo "0"
+      register: redis_key_count
+      changed_when: false
+      ignore_errors: yes
+
+    - name: "🗑️ Flush Redis keys by prefix"
+      shell: |
+        # Delete all keys matching the deployment prefix
+        redis-cli KEYS "{{ redis_prefix }}*" | xargs -r redis-cli DEL 2>/dev/null || true
+      register: redis_flush
+      ignore_errors: yes
+      when: redis_key_count.stdout | int > 0
+
+    - name: "✅ PHASE 2 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 2: CACHE                                          │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Prefix:   {{ redis_prefix }}*"
+          - "│  Keys:     {{ '✅ Flushed ' + redis_key_count.stdout + ' keys' if redis_key_count.stdout | int > 0 else '⚪ No keys found' }}"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 3: SERVER CONFIGS
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 3: SERVER CONFIGS"
+
+    - name: "🗑️ Remove Nginx site configs (enabled)"
+      file:
+        path: "/etc/nginx/sites-enabled/{{ item }}"
+        state: absent
+      loop:
+        - "{{ api_domain }}"
+        - "{{ app_domain }}"
+
+    - name: "🗑️ Remove Nginx site configs (available)"
+      file:
+        path: "/etc/nginx/sites-available/{{ item }}"
+        state: absent
+      loop:
+        - "{{ api_domain }}"
+        - "{{ app_domain }}"
+
+    - name: "🗑️ Remove PHP-FPM pool config"
+      file:
+        path: "/etc/php/{{ php_version }}/fpm/pool.d/{{ dns_prefix }}.conf"
+        state: absent
+
+    - name: "🗑️ Remove Supervisor/Horizon config"
+      file:
+        path: "/etc/supervisor/conf.d/{{ dns_prefix }}-horizon.conf"
+        state: absent
+
+    - name: "🗑️ Remove Laravel scheduler cron job"
+      cron:
+        name: "Laravel Scheduler - {{ dns_prefix }}"
+        state: absent
+
+    - name: "🔄 Reload Nginx"
+      service:
+        name: nginx
+        state: reloaded
+      ignore_errors: yes
+
+    - name: "🔄 Reload PHP-FPM"
+      service:
+        name: "php{{ php_version }}-fpm"
+        state: reloaded
+      ignore_errors: yes
+
+    - name: "🔄 Reload Supervisor"
+      shell: |
+        supervisorctl reread
+        supervisorctl update
+      ignore_errors: yes
+
+    - name: "✅ PHASE 3 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 3: SERVER CONFIGS                                 │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Nginx:      ✅ Removed + Reloaded                          │"
+          - "│  PHP-FPM:    ✅ Removed + Reloaded                          │"
+          - "│  Supervisor: ✅ Removed + Reloaded                          │"
+          - "│  Cron:       ✅ Removed                                     │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 4: SSL CERTIFICATES
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 4: SSL CERTIFICATES"
+
+    - name: "🗑️ Remove SSL certificate (API)"
+      shell: |
+        certbot delete --cert-name {{ api_domain }} --non-interactive 2>/dev/null || true
+      ignore_errors: yes
+      register: ssl_api_delete
+
+    - name: "🗑️ Remove SSL certificate (App)"
+      shell: |
+        certbot delete --cert-name {{ app_domain }} --non-interactive 2>/dev/null || true
+      ignore_errors: yes
+      register: ssl_app_delete
+
+    - name: "✅ PHASE 4 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 4: SSL CERTIFICATES                               │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  API cert:  ✅ Deleted                                      │"
+          - "│  App cert:  ✅ Deleted                                      │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 5: DEPLOYMENT FILES
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 5: DEPLOYMENT FILES"
+
+    - name: "🗑️ Remove deployment directory"
+      file:
+        path: "{{ deploy_root }}"
+        state: absent
+
+    - name: "✅ PHASE 5 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 5: DEPLOYMENT FILES                               │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Directory: {{ '✅ Removed' if has_deploy_dir else '⚪ Not found' }} {{ deploy_root }}"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 6: DNS RECORDS
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 6: DNS RECORDS"
+
+    - name: "🔍 Find API DNS record ID"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records?type=A&name={{ api_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        return_content: yes
+      register: api_dns_lookup
+      delegate_to: localhost
+      become: no
+
+    - name: "🗑️ Delete API DNS record"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records/{{ item.id }}"
+        method: DELETE
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        status_code: [200, 404]
+      loop: "{{ api_dns_lookup.json.result }}"
+      when: api_dns_lookup.json.result | length > 0
+      delegate_to: localhost
+      become: no
+
+    - name: "🔍 Find App DNS record ID"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records?type=A&name={{ app_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        return_content: yes
+      register: app_dns_lookup
+      delegate_to: localhost
+      become: no
+
+    - name: "🗑️ Delete App DNS record"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ cloudflare_zone_id }}/dns_records/{{ item.id }}"
+        method: DELETE
+        headers:
+          Authorization: "Bearer {{ cloudflare_api_token }}"
+        status_code: [200, 404]
+      loop: "{{ app_dns_lookup.json.result }}"
+      when: app_dns_lookup.json.result | length > 0
+      delegate_to: localhost
+      become: no
+
+    - name: "✅ PHASE 6 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 6: DNS RECORDS                                    │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  API:  {{ '✅ Removed' if has_dns_records else '⚪ Not found' }}"
+          - "│  App:  {{ '✅ Removed' if has_dns_records else '⚪ Not found' }}"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 7: SECRETS
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 7: SECRETS"
+
+    - name: "🔑 Authenticate with Infisical API"
+      uri:
+        url: "{{ infisical_url }}/api/v1/auth/universal-auth/login"
+        method: POST
+        headers:
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          clientId: "{{ lookup('env', 'INFISICAL_CLIENT_ID') }}"
+          clientSecret: "{{ lookup('env', 'INFISICAL_CLIENT_SECRET') }}"
+        validate_certs: false
+      register: infisical_auth
+      no_log: true
+      delegate_to: localhost
+      become: no
+
+    - name: "📋 List Infisical projects"
+      uri:
+        url: "{{ infisical_url }}/api/v1/projects"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ infisical_auth.json.accessToken }}"
+        validate_certs: false
+      register: infisical_projects
+      delegate_to: localhost
+      become: no
+
+    - name: "🔍 Find project ID"
+      set_fact:
+        infisical_project_id: "{{ (infisical_projects.json.projects | selectattr('name', 'equalto', infisical_project_name) | list | first).id | default('') }}"
+
+    - name: "🗑️ Delete Infisical project"
+      uri:
+        # Using newer endpoint (deprecated: /api/v1/workspace/{id})
+        url: "{{ infisical_url }}/api/v1/projects/{{ infisical_project_id }}"
+        method: DELETE
+        headers:
+          Authorization: "Bearer {{ infisical_auth.json.accessToken }}"
+        validate_certs: false
+        status_code: [200, 404]
+      when: infisical_project_id | length > 0
+      delegate_to: localhost
+      become: no
+
+    - name: "✅ PHASE 7 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 7: SECRETS                                        │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Project: {{ '✅ Removed' if has_infisical_project else '⚪ Not found' }} {{ infisical_project_name }}"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # SUMMARY
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "🎉 CLEANUP COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   ✅ CLEANUP COMPLETE                                            ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📦 Deployment:  {{ dns_prefix | upper }}"
+          - "║   🖥️  Server:      {{ inventory_hostname }}"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📊 CLEANUP SUMMARY                                             ║"
+          - "║                                                                  ║"
+          - "║   Phase 1 - Services:                                           ║"
+          - "║      PM2:         {{ '✅ Removed' if has_pm2_process else '⚪ Not found' }}"
+          - "║      Horizon:     {{ '✅ Removed' if has_nginx_config else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "║   Phase 2 - Cache:                                              ║"
+          - "║      Redis:       {{ '✅ Flushed' if redis_key_count.stdout | default('0') | int > 0 else '⚪ No keys' }}"
+          - "║                                                                  ║"
+          - "║   Phase 3 - Configs:                                            ║"
+          - "║      Nginx:       {{ '✅ Removed' if has_nginx_config else '⚪ Not found' }}"
+          - "║      PHP-FPM:     {{ '✅ Removed' if has_nginx_config else '⚪ Not found' }}"
+          - "║      Supervisor:  {{ '✅ Removed' if has_nginx_config else '⚪ Not found' }}"
+          - "║      Cron:        {{ '✅ Removed' if has_deploy_dir else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "║   Phase 4 - SSL:                                                ║"
+          - "║      Certificates: {{ '✅ Removed' if has_nginx_config else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "║   Phase 5 - Files:                                              ║"
+          - "║      Directory:   {{ '✅ Removed' if has_deploy_dir else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "║   Phase 6 - DNS:                                                ║"
+          - "║      Records:     {{ '✅ Removed' if has_dns_records else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "║   Phase 7 - Secrets:                                            ║"
+          - "║      Project:     {{ '✅ Removed' if has_infisical_project else '⚪ Not found' }}"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""

@@ -1,0 +1,304 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Test Infisical CLI Functionality
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Diagnose Infisical CLI installation, authentication, and secret access
+#
+# CLI Commands (as recommended by Infisical):
+#   - infisical --version (check version)
+#   - infisical login --method=universal-auth (authenticate with Machine Identity)
+#   - infisical export --projectId=X --env=dev (list/verify secrets access)
+#   - infisical run --projectId=X --env=dev -- printenv (test secret injection)
+#   Note: No 'infisical whoami' or 'infisical status' - verify auth by fetching secrets
+#
+# What this tests:
+#   1. Infisical CLI installation and version
+#   2. Infisical API reachability from Semaphore
+#   3. Machine Identity authentication via CLI login
+#   4. Secret export capability (if authenticated)
+#   5. Secret injection via 'infisical run'
+#
+# Usage from Semaphore:
+#   - Template: test-infisical-cli
+#   - Inventory: inventory/devops-servers.yml
+#   - Playbook: playbooks/diagnostics/test-infisical-cli.yml
+#
+# Required Environment Variables (in Semaphore):
+#   - INFISICAL_CLIENT_ID (optional - for Machine Identity test)
+#   - INFISICAL_CLIENT_SECRET (optional - for Machine Identity test)
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Test Infisical CLI"
+  hosts: localhost
+  gather_facts: yes
+  connection: local
+
+  vars:
+    infisical_url: "https://devops-infisical.example.com"
+    
+  tasks:
+    - name: Display test header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔐 INFISICAL CLI DIAGNOSTIC TEST
+          ═══════════════════════════════════════════════════════════════
+          Running from: Semaphore UI
+          Infisical URL: {{ infisical_url }}
+          Test Date: {{ ansible_date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════
+    # CHECK 1: Infisical CLI Installation
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📦 Check if Infisical CLI is installed"
+      command: which infisical
+      register: infisical_path
+      changed_when: false
+      failed_when: false
+
+    - name: "📦 Get Infisical CLI version"
+      command: infisical --version
+      register: infisical_version
+      changed_when: false
+      when: infisical_path.rc == 0
+
+    - name: Display CLI installation status
+      debug:
+        msg: |
+          📦 INFISICAL CLI INSTALLATION
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if infisical_path.rc == 0 %}
+          ✅ Infisical CLI is installed
+          Location: {{ infisical_path.stdout }}
+          Version: {{ infisical_version.stdout | default('Unknown') }}
+          {% else %}
+          ❌ Infisical CLI is NOT installed
+          
+          To install:
+            curl -1sLf 'https://dl.cloudsmith.io/public/infisical/infisical-cli/setup.deb.sh' | sudo -E bash
+            sudo apt-get update && sudo apt-get install -y infisical
+          {% endif %}
+
+    - name: Fail if Infisical CLI not installed
+      fail:
+        msg: "Infisical CLI not found. Please install it first."
+      when: infisical_path.rc != 0
+
+    # ═══════════════════════════════════════════════════════════════
+    # CHECK 2: Infisical API Reachability
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🌐 Test Infisical API reachability"
+      uri:
+        url: "{{ infisical_url }}/api/status"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: api_status
+      ignore_errors: yes
+
+    - name: Display API reachability status
+      debug:
+        msg: |
+          🌐 INFISICAL API REACHABILITY
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if api_status.status == 200 %}
+          ✅ Infisical API is reachable
+          URL: {{ infisical_url }}
+          Status: {{ api_status.status }} OK
+          {% else %}
+          ❌ Infisical API is NOT reachable
+          URL: {{ infisical_url }}
+          Error: {{ api_status.msg | default('Connection failed') }}
+          {% endif %}
+
+    # ═══════════════════════════════════════════════════════════════
+    # CHECK 3: Check for Authentication Credentials
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔑 Check for Machine Identity credentials in environment"
+      set_fact:
+        has_client_id: "{{ ansible_env.INFISICAL_CLIENT_ID | default('') | length > 0 }}"
+        has_client_secret: "{{ ansible_env.INFISICAL_CLIENT_SECRET | default('') | length > 0 }}"
+        has_token: "{{ ansible_env.INFISICAL_TOKEN | default('') | length > 0 }}"
+
+    - name: Display authentication methods available
+      debug:
+        msg: |
+          🔑 AUTHENTICATION METHODS AVAILABLE
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if has_client_id and has_client_secret %}
+          ✅ Machine Identity (Universal Auth)
+             INFISICAL_CLIENT_ID: Set ({{ ansible_env.INFISICAL_CLIENT_ID[:8] }}...{{ ansible_env.INFISICAL_CLIENT_ID[-4:] }})
+             INFISICAL_CLIENT_SECRET: Set (hidden)
+          {% else %}
+          ⚠️  Machine Identity credentials NOT set
+             Missing: {% if not has_client_id %}INFISICAL_CLIENT_ID {% endif %}{% if not has_client_secret %}INFISICAL_CLIENT_SECRET{% endif %}
+          {% endif %}
+          
+          {% if has_token %}
+          ✅ Service Token
+             INFISICAL_TOKEN: Set ({{ ansible_env.INFISICAL_TOKEN[:8] }}...)
+          {% else %}
+          ⚠️  Service Token NOT set (INFISICAL_TOKEN)
+          {% endif %}
+
+    # ═══════════════════════════════════════════════════════════════
+    # CHECK 4: Test Machine Identity Authentication via CLI
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔐 Test Machine Identity authentication via CLI"
+      block:
+        - name: Login via Infisical CLI (Universal Auth)
+          shell: |
+            infisical login \
+              --method=universal-auth \
+              --client-id="{{ ansible_env.INFISICAL_CLIENT_ID }}" \
+              --client-secret="{{ ansible_env.INFISICAL_CLIENT_SECRET }}" \
+              --domain="{{ infisical_url }}" \
+              --silent \
+              --plain
+          register: cli_login_result
+          changed_when: false
+          no_log: true
+          environment:
+            INFISICAL_API_URL: "{{ infisical_url }}"
+
+        - name: Store CLI token for subsequent tests
+          set_fact:
+            infisical_cli_token: "{{ cli_login_result.stdout | trim }}"
+          when: cli_login_result.rc == 0
+
+        - name: Display CLI authentication status
+          debug:
+            msg: |
+              🔐 CLI MACHINE IDENTITY AUTHENTICATION
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              ✅ Authentication SUCCESSFUL via CLI
+              Client ID: {{ ansible_env.INFISICAL_CLIENT_ID[:8] }}...
+              Token received: {{ cli_login_result.stdout[:16] }}...
+              Login method: universal-auth
+              Domain: {{ infisical_url }}
+              
+              ℹ️  Token stored in INFISICAL_TOKEN environment variable
+          when: cli_login_result.rc == 0
+      when: has_client_id and has_client_secret
+      rescue:
+        - name: Display CLI auth failure
+          debug:
+            msg: |
+              🔐 CLI MACHINE IDENTITY AUTHENTICATION
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              ❌ Authentication FAILED
+              Possible reasons:
+                - Invalid Client ID or Secret
+                - Machine Identity not configured in Infisical
+                - Network connectivity issue
+                - CLI not properly installed
+              
+              Check Infisical UI → Organization Settings → Machine Identities
+
+
+    # ═══════════════════════════════════════════════════════════════
+    # CHECK 5: Secret Injection Test (infisical run)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "💉 Test secret injection capability"
+      block:
+        - name: Test infisical run with printenv
+          shell: |
+            infisical run --env=dev -- printenv | head -5
+          register: injection_test
+          changed_when: false
+          failed_when: false
+          environment:
+            INFISICAL_TOKEN: "{{ infisical_cli_token }}"
+          when: infisical_cli_token is defined
+
+        - name: Display injection capability
+          debug:
+            msg: |
+              💉 SECRET INJECTION TEST (infisical run)
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if injection_test.rc is defined and injection_test.rc == 0 %}
+              ✅ Secret injection works!
+              Command: infisical run --env=dev -- printenv
+              
+              Sample output (first 5 lines):
+              {{ injection_test.stdout }}
+              
+              ℹ️  This confirms 'infisical run' can inject secrets into commands
+              {% elif injection_test.rc is defined %}
+              ⚠️  Injection test failed (exit code: {{ injection_test.rc }})
+              Error: {{ injection_test.stderr | default('Unknown error') }}
+              
+              Possible reasons:
+                - No project access configured
+                - Project ID needed (use --projectId flag)
+                - Environment doesn't exist
+              {% else %}
+              ⚠️  Skipped (authentication not completed)
+              {% endif %}
+              
+              Example usage in Ansible playbooks:
+                - name: Run command with secrets injected
+                  shell: infisical run --projectId=X --env=prod -- ansible-playbook deploy.yml
+                  environment:
+                    INFISICAL_TOKEN: "{{ lookup('env', 'INFISICAL_TOKEN') }}"
+          when: injection_test is defined
+      when: has_client_id and has_client_secret
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: Display final summary
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║            INFISICAL CLI DIAGNOSTIC SUMMARY                    ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          📋 Test Results:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if infisical_path.rc == 0 %}✅{% else %}❌{% endif %} Infisical CLI Installation
+          {% if api_status.status == 200 %}✅{% else %}❌{% endif %} Infisical API Reachability
+          {% if has_client_id and has_client_secret %}✅{% else %}⚠️ {% endif %} Machine Identity Credentials Configured
+          {% if infisical_cli_token is defined %}✅{% else %}⚠️ {% endif %} CLI Authentication (infisical login)
+          {% if injection_test is defined and injection_test.rc is defined and injection_test.rc == 0 %}✅{% else %}⚠️ {% endif %} Secret Injection (infisical run)
+          
+          {% if infisical_path.rc == 0 and api_status.status == 200 %}
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ✅ Infisical CLI is ready to use!                            ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          {% elif infisical_path.rc == 0 %}
+          ⚠️  CLI installed but API not reachable
+          Check INFISICAL_API_URL and network connectivity
+          {% else %}
+          ❌ Infisical CLI not installed
+          Run setup-infisical-cli.yml playbook first
+          {% endif %}
+          
+          📝 Next Steps:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if not (has_client_id and has_client_secret) %}
+          1. Configure Machine Identity in Semaphore Environment:
+             - INFISICAL_CLIENT_ID
+             - INFISICAL_CLIENT_SECRET
+             - INFISICAL_ORG_ID
+             - INFISICAL_API_URL
+          {% endif %}
+          {% if infisical_path.rc == 0 and api_status.status == 200 and infisical_cli_token is defined %}
+          2. ✅ Run test-infisical-api.yml to test full API permissions
+             This will verify CRUD operations for project management
+          
+          3. ✅ CLI is ready for automation!
+             Use 'infisical run' to inject secrets into commands
+             Example: infisical run --projectId=X --env=prod -- your-command
+          {% endif %}
+          {% if infisical_path.rc == 0 and api_status.status == 200 and (has_client_id and has_client_secret) and infisical_access_token is defined %}
+            1. ✅ API ready for automated project creation/management
+            2. ✅ Ready for PAM SSH Certificate implementation
+            3. See: docs/guides/Infisical-PAM-SSH-Certificate-Implementation-Plan.md
+          {% endif %}

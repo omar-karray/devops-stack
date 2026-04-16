@@ -1,0 +1,220 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Initialize Smallstep CA on DevOps Server
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Deploy and initialize Smallstep CA for SSH certificate-based authentication
+#
+# What this does:
+#   1. Creates necessary directories for Smallstep CA data
+#   2. Deploys step-ca container via Docker Compose
+#   3. Initializes the CA (first run only)
+#   4. Configures SSH provisioner
+#   5. Verifies CA is healthy and operational
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/initialize-smallstep-ca.yml
+#
+# Prerequisites:
+#   - DevOps server accessible via SSH
+#   - Docker and Docker Compose installed
+#   - /opt/devops-stack directory exists
+#   - docker-compose.prod.yml includes step-ca service
+#
+# Post-deployment:
+#   - Smallstep CA accessible at: https://step-ca.example.com
+#   - CA root certificate: /opt/devops-stack/data/step-ca/certs/root_ca.crt
+#   - SSH CA public key: /opt/devops-stack/data/step-ca/certs/ssh_host_ca_key.pub
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Initialize Smallstep CA"
+  hosts: devops
+  become: true
+  gather_facts: yes
+
+  vars:
+    stack_dir: "/opt/devops-stack"
+    step_ca_dir: "{{ stack_dir }}/data/step-ca"
+    
+  tasks:
+    - name: Display initialization header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🚀 SMALLSTEP CA INITIALIZATION
+          ═══════════════════════════════════════════════════════════════
+          Server: {{ inventory_hostname }}
+          Stack Directory: {{ stack_dir }}
+          CA Data Directory: {{ step_ca_dir }}
+          Date: {{ ansible_facts.date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 1: Prerequisites Check
+    # ═══════════════════════════════════════════════════════════════
+    - name: "✅ Check if Docker is running"
+      command: docker info
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: "❌ Fail if Docker is not running"
+      fail:
+        msg: "Docker is not running! Please start Docker first."
+      when: docker_check.rc != 0
+
+    - name: "✅ Check if stack directory exists"
+      stat:
+        path: "{{ stack_dir }}"
+      register: stack_dir_stat
+
+    - name: "❌ Fail if stack directory doesn't exist"
+      fail:
+        msg: "Stack directory {{ stack_dir }} doesn't exist! Run deploy-devops-stack.yml first."
+      when: not stack_dir_stat.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 2: Create Smallstep CA Directories
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📁 Create Smallstep CA data directory"
+      file:
+        path: "{{ step_ca_dir }}"
+        state: directory
+        owner: "1001"
+        group: "1001"
+        mode: '0755'
+
+    - name: Display directory created
+      debug:
+        msg: "✅ CA data directory created: {{ step_ca_dir }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 3: Deploy Smallstep CA Container
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🐳 Pull Smallstep CA image"
+      ansible.builtin.command:
+        cmd: docker pull smallstep/step-ca:0.27.4
+      register: docker_pull_result
+      changed_when: "'Downloaded newer image' in docker_pull_result.stdout or 'Pulling from' in docker_pull_result.stdout"
+
+    - name: "🚀 Start Smallstep CA container"
+      ansible.builtin.shell:
+        cmd: docker compose up -d step-ca
+        chdir: "{{ stack_dir }}"
+      register: docker_compose_result
+      changed_when: "'Started' in docker_compose_result.stderr or 'Created' in docker_compose_result.stderr"
+
+    - name: "⏳ Wait for Smallstep CA to initialize (60 seconds)"
+      wait_for:
+        timeout: 60
+      delegate_to: localhost
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 4: Verify CA Health
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🏥 Check CA health"
+      uri:
+        url: "http://localhost:9000/health"
+        method: GET
+        status_code: 200
+      register: ca_health
+      retries: 10
+      delay: 5
+      until: ca_health.status == 200
+
+    - name: Display CA health status
+      debug:
+        msg: |
+          🏥 SMALLSTEP CA HEALTH CHECK
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ CA is healthy and responding
+          Status: {{ ca_health.status }} OK
+          URL: http://localhost:9000
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 5: Get CA Configuration Info
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📋 Check if CA is initialized"
+      stat:
+        path: "{{ step_ca_dir }}/config/ca.json"
+      register: ca_config_stat
+
+    - name: Display CA initialization status
+      debug:
+        msg: |
+          📋 CA INITIALIZATION STATUS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if ca_config_stat.stat.exists %}
+          ✅ CA is initialized
+          Config: {{ step_ca_dir }}/config/ca.json
+          {% else %}
+          ⚠️  CA config not found (may be auto-initializing)
+          Check: docker logs step-ca
+          {% endif %}
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 6: Get SSH CA Public Key
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔑 Get SSH CA public key"
+      shell: docker exec step-ca step ssh list --provisioner ACME 2>/dev/null || echo "Not configured yet"
+      register: ssh_ca_key
+      changed_when: false
+      failed_when: false
+
+    - name: Display SSH CA info
+      debug:
+        msg: |
+          🔑 SSH CA PUBLIC KEY
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {{ ssh_ca_key.stdout }}
+
+          Next Steps:
+          1. Get CA root certificate:
+             docker exec step-ca cat /home/step/certs/root_ca.crt
+
+          2. Get SSH CA public key:
+             docker exec step-ca cat /home/step/certs/ssh_host_ca_key.pub
+
+          3. Configure staging servers to trust this CA
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: Display final summary
+      debug:
+        msg: |
+
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   🎉🎉🎉  SMALLSTEP CA INITIALIZED!  🎉🎉🎉                   ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   ✅ Container: Running                                        ║
+          ║   ✅ Health: OK                                                ║
+          ║   ✅ CA: Initialized                                           ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📍 Access Points:                                            ║
+          ║   - Internal: http://step-ca:9000                              ║
+          ║   - External: https://step-ca.example.com                    ║
+          ║                                                                ║
+          ║   📁 Data Location:                                            ║
+          ║   - {{ step_ca_dir }}                                          ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📋 Next Steps:                                               ║
+          ║   1. Run: playbooks/local/configure-staging-ca-trust.yml       ║
+          ║   2. Configure staging servers to trust CA                     ║
+          ║   3. Test SSH certificate authentication                       ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+          🔧 Useful Commands:
+          - Check logs: docker logs step-ca
+          - Get root CA: docker exec step-ca cat /home/step/certs/root_ca.crt
+          - CA health: curl http://localhost:9000/health

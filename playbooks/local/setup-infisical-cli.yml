@@ -1,0 +1,255 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Setup Infisical CLI on DevOps Server
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Install Infisical CLI on DevOps host and mount into Semaphore container
+#
+# What this does:
+#   1. Install Infisical CLI on DevOps server host (Ubuntu)
+#   2. Update docker-compose.yml to mount CLI into Semaphore container
+#   3. Restart Semaphore to apply changes
+#   4. Verify CLI is accessible from both host and container
+#
+# Run from: LOCAL MAC (not from Semaphore!)
+#
+# Usage:
+#   cd /path/to/devops-stack
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/setup-infisical-cli.yml
+#
+# Prerequisites:
+#   - WireGuard VPN connected
+#   - SSH access to DevOps server (100...113)
+#   - Sudo/root access on DevOps server
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Setup Infisical CLI on DevOps Server"
+  hosts: devops
+  become: true
+  gather_facts: yes
+
+  vars:
+    stack_dir: "/opt/devops-stack"
+    compose_file: "{{ stack_dir }}/docker-compose.yml"
+    infisical_cli_path: "/usr/bin/infisical"  # apt install path on Ubuntu/Debian
+    
+  tasks:
+    - name: Display setup header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔐 INFISICAL CLI SETUP
+          ═══════════════════════════════════════════════════════════════
+          Target: {{ inventory_hostname }}
+          IP: {{ ansible_host }}
+          Working Directory: {{ stack_dir }}
+          ═══════════════════════════════════════════════════════════════
+          
+          This will:
+          1. Install Infisical CLI on host
+          2. Update docker-compose.yml
+          3. Restart Semaphore container
+          
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 1: Install Infisical CLI on Host
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📦 Check if Infisical CLI already installed"
+      stat:
+        path: "{{ infisical_cli_path }}"
+      register: cli_exists
+
+    - name: Display existing installation
+      debug:
+        msg: |
+          {% if cli_exists.stat.exists %}
+          ℹ️  Infisical CLI already installed at {{ infisical_cli_path }}
+          Will verify and update if needed
+          {% else %}
+          ℹ️  Infisical CLI not found, will install
+          {% endif %}
+
+    - name: "⬇️  Add Infisical repository"
+      shell: |
+        curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash
+      args:
+        creates: /etc/apt/sources.list.d/infisical.list
+      when: not cli_exists.stat.exists
+
+    - name: "📦 Update apt cache"
+      apt:
+        update_cache: yes
+      when: not cli_exists.stat.exists
+
+    - name: "📦 Install Infisical CLI"
+      apt:
+        name: infisical
+        state: present
+        update_cache: yes
+
+    - name: "✅ Verify Infisical CLI installation"
+      command: infisical --version
+      register: cli_version
+      changed_when: false
+
+    - name: Display installation result
+      debug:
+        msg: |
+          ✅ INFISICAL CLI INSTALLED
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Location: {{ infisical_cli_path }}
+          Version: {{ cli_version.stdout }}
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 2: Backup existing docker-compose.yml
+    # ═══════════════════════════════════════════════════════════════
+    - name: "💾 Backup docker-compose.yml"
+      copy:
+        src: "{{ compose_file }}"
+        dest: "{{ compose_file }}.backup-{{ ansible_facts.date_time.epoch }}"
+        remote_src: yes
+        mode: '0644'
+      when: cli_exists.stat.exists == false
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 3: Check if volume mount already exists
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Check if Infisical CLI mount already in docker-compose.yml"
+      command: grep -c "{{ infisical_cli_path }}" "{{ compose_file }}"
+      register: mount_exists
+      changed_when: false
+      failed_when: false
+
+    - name: Display mount check result
+      debug:
+        msg: |
+          {% if mount_exists.stdout|int > 0 %}
+          ℹ️  Infisical CLI volume mount already exists in docker-compose.yml
+          {% else %}
+          ℹ️  Will add Infisical CLI volume mount to docker-compose.yml
+          {% endif %}
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 4: Add volume mount to Semaphore service
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📝 Add Infisical CLI volume mount to Semaphore service"
+      block:
+        - name: Read current docker-compose.yml
+          slurp:
+            src: "{{ compose_file }}"
+          register: compose_content
+
+        - name: Parse and modify docker-compose
+          set_fact:
+            compose_yaml: "{{ compose_content.content | b64decode | from_yaml }}"
+
+        - name: Add Infisical CLI volume to Semaphore
+          set_fact:
+            updated_compose: "{{ compose_yaml | combine({'services': {'semaphore': {'volumes': (compose_yaml.services.semaphore.volumes | default([])) + [infisical_cli_path + ':' + infisical_cli_path + ':ro']}}}, recursive=true) }}"
+          when: infisical_cli_path not in (compose_yaml.services.semaphore.volumes | default([]) | join(' '))
+
+        - name: Write updated docker-compose.yml
+          copy:
+            content: "{{ updated_compose | to_nice_yaml(indent=2) }}"
+            dest: "{{ compose_file }}"
+            mode: '0644'
+            backup: yes
+          when: updated_compose is defined
+
+        - name: Display docker-compose update
+          debug:
+            msg: |
+              ✅ DOCKER-COMPOSE UPDATED
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              Added volume mount to Semaphore:
+              - {{ infisical_cli_path }}:{{ infisical_cli_path }}:ro
+              
+              Backup saved: {{ compose_file }}.backup-{{ ansible_facts.date_time.epoch }}
+          when: updated_compose is defined
+      when: mount_exists.stdout|int == 0
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 5: Restart Semaphore container
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔄 Restart Semaphore container"
+      ansible.builtin.shell:
+        cmd: docker compose restart semaphore
+        chdir: "{{ stack_dir }}"
+      register: restart_result
+      changed_when: true
+
+    - name: Display restart result
+      debug:
+        msg: |
+          🔄 SEMAPHORE RESTARTED
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Container restarted with new volume mount
+
+    - name: "⏳ Wait for Semaphore to be ready"
+      wait_for:
+        host: localhost
+        port: 3000
+        delay: 5
+        timeout: 30
+        state: started
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 6: Verify CLI accessible in container
+    # ═══════════════════════════════════════════════════════════════
+    - name: "✅ Verify Infisical CLI accessible in Semaphore container"
+      command: docker exec semaphore infisical --version
+      register: container_cli_version
+      changed_when: false
+
+    - name: Display verification result
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ✅✅✅  INFISICAL CLI SETUP COMPLETE!  ✅✅✅              ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          📦 Host Installation
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Location: {{ infisical_cli_path }}
+          Version: {{ cli_version.stdout }}
+          
+          🐳 Container Access
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Mounted: {{ infisical_cli_path }}:{{ infisical_cli_path }}:ro
+          Container Version: {{ container_cli_version.stdout }}
+          
+          🔧 Next Steps
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          1. Run test-infisical-cli in Semaphore UI
+          2. Should now show ✅ CLI installed
+          3. Configure Machine Identity credentials
+          4. Ready for PAM SSH Certificate implementation!
+          
+          ℹ️  Benefits
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ CLI installed on host (survives container restarts)
+          ✅ Available in Semaphore container (read-only)
+          ✅ Easy updates: apt upgrade infisical
+          ✅ Same binary version host and container
+
+    # ═══════════════════════════════════════════════════════════════
+    # OPTIONAL: Display docker-compose snippet
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📄 Show added docker-compose configuration"
+      debug:
+        msg: |
+          
+          📄 Added to docker-compose.yml:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          services:
+            semaphore:
+              volumes:
+                - {{ infisical_cli_path }}:{{ infisical_cli_path }}:ro
+          
+          (This mounts the host binary into container read-only)

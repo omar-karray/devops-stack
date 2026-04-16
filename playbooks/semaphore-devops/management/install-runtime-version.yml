@@ -1,0 +1,213 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Install Runtime Version
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Install a new PHP or Node.js version on demand
+#             Similar to Laravel Forge's "Install PHP Version" feature
+#
+# Usage from Semaphore:
+#   Template: install-runtime-version
+#   Inventory: inventory/devops-staging-v3-hosts.yml
+#   Playbook: playbooks/semaphore-devops/management/install-runtime-version.yml
+#   
+#   Extra Variables (Survey):
+#     runtime_type: "php"     # or "node"
+#     runtime_version: "8.5"  # or "24" for Node
+#
+# Examples:
+#   • Install PHP 8.5:   runtime_type=php, runtime_version=8.5
+#   • Install Node 24:   runtime_type=node, runtime_version=24
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "📦 INSTALL RUNTIME VERSION"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    # These MUST be provided via Semaphore Survey/Extra Variables
+    runtime_type: "php"      # "php" or "node"
+    runtime_version: "8.5"   # Version number
+    
+    # PHP extensions to install
+    php_extensions:
+      - fpm
+      - cli
+      - common
+      - mysql
+      - pgsql
+      - sqlite3
+      - redis
+      - memcached
+      - gd
+      - imagick
+      - curl
+      - xml
+      - mbstring
+      - zip
+      - bcmath
+      - intl
+      - soap
+      - opcache
+      - pcov
+
+    # PHP ini settings to apply
+    php_ini_settings:
+      - { regexp: '^memory_limit\s*=', line: "memory_limit = 512M" }
+      - { regexp: '^upload_max_filesize\s*=', line: "upload_max_filesize = 100M" }
+      - { regexp: '^post_max_size\s*=', line: "post_max_size = 100M" }
+      - { regexp: '^max_execution_time\s*=', line: "max_execution_time = 300" }
+      - { regexp: '^;?date\.timezone\s*=', line: "date.timezone = UTC" }
+
+  tasks:
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   📦 INSTALL {{ runtime_type | upper }} {{ runtime_version }}  ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Runtime Type: {{ runtime_type }}"
+          - "📋 Version: {{ runtime_version }}"
+          - ""
+
+    - name: "❌ Validate runtime_type"
+      fail:
+        msg: "Invalid runtime_type '{{ runtime_type }}'. Must be 'php' or 'node'."
+      when: runtime_type not in ['php', 'node']
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHP INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "🐘 INSTALL PHP {{ runtime_version }}"
+      block:
+        - name: "🔍 Check if PHP {{ runtime_version }} is already installed"
+          command: "which php{{ runtime_version }}"
+          register: php_check
+          changed_when: false
+          failed_when: false
+
+        - name: "ℹ️ PHP {{ runtime_version }} already installed"
+          debug:
+            msg: "PHP {{ runtime_version }} is already installed at {{ php_check.stdout }}"
+          when: php_check.rc == 0
+
+        - name: "📦 Install PHP {{ runtime_version }}"
+          block:
+            - name: "📦 Ensure ondrej/php PPA is added"
+              apt_repository:
+                repo: ppa:ondrej/php
+                state: present
+                update_cache: yes
+
+            - name: "📦 Install PHP {{ runtime_version }} packages"
+              apt:
+                name: "{{ ['php' + runtime_version] + (php_extensions | map('regex_replace', '^', 'php' + runtime_version + '-') | list) }}"
+                state: present
+                update_cache: yes
+
+            - name: "⚙️ Configure PHP {{ runtime_version }} php.ini"
+              lineinfile:
+                path: "/etc/php/{{ runtime_version }}/fpm/php.ini"
+                regexp: "{{ item.regexp }}"
+                line: "{{ item.line }}"
+              loop: "{{ php_ini_settings }}"
+
+            - name: "🔒 Disable default www pool"
+              command: "mv /etc/php/{{ runtime_version }}/fpm/pool.d/www.conf /etc/php/{{ runtime_version }}/fpm/pool.d/www.conf.disabled"
+              args:
+                creates: "/etc/php/{{ runtime_version }}/fpm/pool.d/www.conf.disabled"
+                removes: "/etc/php/{{ runtime_version }}/fpm/pool.d/www.conf"
+              failed_when: false
+
+            - name: "🚀 Enable and start PHP-FPM {{ runtime_version }}"
+              systemd:
+                name: "php{{ runtime_version }}-fpm"
+                enabled: yes
+                state: started
+
+            - name: "✅ Verify PHP {{ runtime_version }} installation"
+              command: "php{{ runtime_version }} -v"
+              register: php_version_output
+              changed_when: false
+
+            - name: "✅ PHP {{ runtime_version }} installed successfully"
+              debug:
+                msg: "{{ php_version_output.stdout_lines }}"
+
+          when: php_check.rc != 0
+
+      when: runtime_type == "php"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # NODE.JS INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "📦 INSTALL NODE {{ runtime_version }}"
+      block:
+        - name: "🔍 Check if Node {{ runtime_version }} is already installed"
+          shell: |
+            source /root/.nvm/nvm.sh
+            nvm list | grep -q "v{{ runtime_version }}"
+          args:
+            executable: /bin/bash
+          register: node_check
+          changed_when: false
+          failed_when: false
+
+        - name: "ℹ️ Node {{ runtime_version }} already installed"
+          debug:
+            msg: "Node {{ runtime_version }} is already installed via NVM"
+          when: node_check.rc == 0
+
+        - name: "📦 Install Node {{ runtime_version }}"
+          block:
+            - name: "🔍 Check if NVM is installed"
+              stat:
+                path: /root/.nvm/nvm.sh
+              register: nvm_check
+
+            - name: "❌ NVM not installed"
+              fail:
+                msg: "NVM is not installed. Run the provisioning playbook first."
+              when: not nvm_check.stat.exists
+
+            - name: "📦 Install Node {{ runtime_version }} via NVM"
+              shell: |
+                source /root/.nvm/nvm.sh
+                nvm install {{ runtime_version }}
+              args:
+                executable: /bin/bash
+
+            - name: "✅ Verify Node {{ runtime_version }} installation"
+              shell: |
+                source /root/.nvm/nvm.sh
+                nvm use {{ runtime_version }}
+                node -v
+              args:
+                executable: /bin/bash
+              register: node_version_output
+              changed_when: false
+
+            - name: "✅ Node {{ runtime_version }} installed successfully"
+              debug:
+                msg: "{{ node_version_output.stdout_lines }}"
+
+          when: node_check.rc != 0
+
+      when: runtime_type == "node"
+
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   ✅ {{ runtime_type | upper }} {{ runtime_version }} READY    ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Next steps:"
+          - "  • Use PHP_VERSION={{ runtime_version }} in Infisical to deploy with this version"
+          - "  • Or NODE_VERSION={{ runtime_version }} for Node.js"
+          - ""

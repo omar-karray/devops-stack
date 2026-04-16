@@ -1,0 +1,298 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Audit Staging Server Runtimes
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Display all installed runtimes, versions, and configurations
+#             Similar to Laravel Forge's "PHP Settings" dashboard
+#
+# What this shows:
+#   • PHP versions installed (8.3, 8.4, 8.5)
+#   • PHP-FPM pools per version
+#   • PHP settings (upload_max, execution_time, memory_limit, opcache)
+#   • Node.js versions installed (via NVM)
+#   • PM2 processes and their Node versions
+#   • Bun version
+#   • Which deployments use which versions
+#
+# Usage from Semaphore:
+#   Template: audit-staging-runtimes
+#   Inventory: inventory/devops-staging-v3-hosts.yml
+#   Playbook: playbooks/semaphore-devops/management/audit-staging-runtimes.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "📊 AUDIT STAGING SERVER RUNTIMES"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    php_versions_to_check:
+      - "8.3"
+      - "8.4"
+      - "8.5"
+
+  tasks:
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   📊 STAGING SERVER RUNTIME AUDIT                             ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Server: {{ ansible_hostname }} ({{ ansible_host }})"
+          - "📋 Date: {{ ansible_date_time.iso8601 }}"
+          - ""
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHP VERSIONS
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "🐘 Check PHP versions installed"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                        PHP VERSIONS                              "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        for ver in {{ php_versions_to_check | join(' ') }}; do
+          if command -v php$ver &> /dev/null; then
+            version_full=$(php$ver -v | head -1)
+            fpm_status=$(systemctl is-active php$ver-fpm 2>/dev/null || echo "not installed")
+            pool_count=$(ls /etc/php/$ver/fpm/pool.d/*.conf 2>/dev/null | grep -v disabled | wc -l)
+            
+            echo "┌─────────────────────────────────────────────────────────────────┐"
+            echo "│ PHP $ver                                                        │"
+            echo "├─────────────────────────────────────────────────────────────────┤"
+            echo "│ Version: $version_full"
+            echo "│ FPM Service: $fpm_status"
+            echo "│ Active Pools: $pool_count"
+            
+            # List pools
+            if [ $pool_count -gt 0 ]; then
+              echo "│ Pools:"
+              ls /etc/php/$ver/fpm/pool.d/*.conf 2>/dev/null | grep -v disabled | while read f; do
+                pool_name=$(basename $f .conf)
+                echo "│   • $pool_name"
+              done
+            fi
+            echo "└─────────────────────────────────────────────────────────────────┘"
+            echo ""
+          else
+            echo "│ PHP $ver: ❌ Not installed"
+          fi
+        done
+        
+        # Default CLI version
+        echo "Default CLI: $(php -v | head -1)"
+      register: php_audit
+      changed_when: false
+
+    - name: "🐘 PHP Versions Summary"
+      debug:
+        msg: "{{ php_audit.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHP SETTINGS (per version)
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "⚙️ Check PHP settings for each version"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                        PHP SETTINGS                              "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        for ver in {{ php_versions_to_check | join(' ') }}; do
+          if [ -f /etc/php/$ver/fpm/php.ini ]; then
+            echo "┌─────────────────────────────────────────────────────────────────┐"
+            echo "│ PHP $ver Settings                                               │"
+            echo "├─────────────────────────────────────────────────────────────────┤"
+            
+            memory=$(grep -E "^memory_limit\s*=" /etc/php/$ver/fpm/php.ini | cut -d'=' -f2 | tr -d ' ')
+            upload=$(grep -E "^upload_max_filesize\s*=" /etc/php/$ver/fpm/php.ini | cut -d'=' -f2 | tr -d ' ')
+            post=$(grep -E "^post_max_size\s*=" /etc/php/$ver/fpm/php.ini | cut -d'=' -f2 | tr -d ' ')
+            exec_time=$(grep -E "^max_execution_time\s*=" /etc/php/$ver/fpm/php.ini | cut -d'=' -f2 | tr -d ' ')
+            timezone=$(grep -E "^date\.timezone\s*=" /etc/php/$ver/fpm/php.ini | cut -d'=' -f2 | tr -d ' ')
+            
+            # OPcache settings
+            opcache_enabled=$(php$ver -i 2>/dev/null | grep "opcache.enable =>" | awk '{print $3}')
+            opcache_memory=$(php$ver -i 2>/dev/null | grep "opcache.memory_consumption =>" | awk '{print $3}')
+            
+            echo "│ memory_limit:        $memory"
+            echo "│ upload_max_filesize: $upload"
+            echo "│ post_max_size:       $post"
+            echo "│ max_execution_time:  ${exec_time}s"
+            echo "│ date.timezone:       $timezone"
+            echo "│ OPcache enabled:     ${opcache_enabled:-Off}"
+            echo "│ OPcache memory:      ${opcache_memory:-N/A} MB"
+            echo "└─────────────────────────────────────────────────────────────────┘"
+            echo ""
+          fi
+        done
+      register: php_settings
+      changed_when: false
+
+    - name: "⚙️ PHP Settings Summary"
+      debug:
+        msg: "{{ php_settings.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # NODE.JS VERSIONS
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "📦 Check Node.js versions (NVM)"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                     NODE.JS VERSIONS (NVM)                       "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        
+        if [ -f /root/.nvm/nvm.sh ]; then
+          source /root/.nvm/nvm.sh
+          
+          echo "NVM Version: $(nvm --version)"
+          echo ""
+          echo "Installed versions:"
+          nvm list --no-colors 2>/dev/null | grep -E "v[0-9]+" | while read line; do
+            if echo "$line" | grep -q "default"; then
+              echo "  $line  ← DEFAULT"
+            else
+              echo "  $line"
+            fi
+          done
+          echo ""
+          echo "Default Node: $(node -v)"
+          echo "Default npm:  $(npm -v)"
+        else
+          echo "❌ NVM not installed"
+          echo "System Node: $(node -v 2>/dev/null || echo 'Not installed')"
+        fi
+      register: node_audit
+      changed_when: false
+      args:
+        executable: /bin/bash
+
+    - name: "📦 Node.js Summary"
+      debug:
+        msg: "{{ node_audit.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # BUN VERSION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "🥟 Check Bun version"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                          BUN RUNTIME                             "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        if command -v bun &> /dev/null; then
+          echo "Bun Version: $(bun -v)"
+          echo "Bun Path:    $(which bun)"
+        else
+          echo "❌ Bun not installed"
+        fi
+      register: bun_audit
+      changed_when: false
+
+    - name: "🥟 Bun Summary"
+      debug:
+        msg: "{{ bun_audit.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PM2 PROCESSES
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "📦 Check PM2 processes"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                        PM2 PROCESSES                             "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        if command -v pm2 &> /dev/null; then
+          echo "PM2 Version: $(pm2 -v)"
+          echo ""
+          pm2 jlist 2>/dev/null | jq -r '.[] | "Process: \(.name)\n  Status: \(.pm2_env.status)\n  Interpreter: \(.pm2_env.exec_interpreter // "node")\n  Port: \(.pm2_env.PORT // "N/A")\n  Uptime: \(.pm2_env.pm_uptime // "N/A")\n"' 2>/dev/null || echo "(No processes running)"
+        else
+          echo "❌ PM2 not installed"
+        fi
+      register: pm2_audit
+      changed_when: false
+
+    - name: "📦 PM2 Summary"
+      debug:
+        msg: "{{ pm2_audit.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # DEPLOYMENTS BY RUNTIME
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "🚀 List deployments by runtime version"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                   DEPLOYMENTS BY RUNTIME                         "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        
+        echo "🐘 Backend Deployments (PHP-FPM):"
+        echo "─────────────────────────────────────────────────────────────────"
+        for ver in {{ php_versions_to_check | join(' ') }}; do
+          pools=$(ls /etc/php/$ver/fpm/pool.d/*.conf 2>/dev/null | grep -v disabled)
+          if [ -n "$pools" ]; then
+            echo "PHP $ver:"
+            echo "$pools" | while read f; do
+              pool_name=$(basename $f .conf)
+              echo "  • $pool_name"
+            done
+          fi
+        done
+        echo ""
+        
+        echo "📦 Frontend Deployments (PM2):"
+        echo "─────────────────────────────────────────────────────────────────"
+        if command -v pm2 &> /dev/null; then
+          pm2 jlist 2>/dev/null | jq -r '.[] | "  • \(.name) (\(.pm2_env.exec_interpreter // "node"))"' 2>/dev/null || echo "  (No processes)"
+        else
+          echo "  PM2 not installed"
+        fi
+      register: deployments_audit
+      changed_when: false
+
+    - name: "🚀 Deployments Summary"
+      debug:
+        msg: "{{ deployments_audit.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # SYSTEM RESOURCES
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "💾 Check system resources"
+      shell: |
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "                      SYSTEM RESOURCES                            "
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo ""
+        echo "Memory:"
+        free -h | grep -E "Mem:|Swap:" | awk '{print "  " $0}'
+        echo ""
+        echo "Disk:"
+        df -h / | tail -1 | awk '{print "  Used: " $3 " / " $2 " (" $5 ")"}'
+        echo ""
+        echo "PHP-FPM Memory Usage:"
+        for ver in {{ php_versions_to_check | join(' ') }}; do
+          mem=$(ps aux | grep "php-fpm: pool" | grep -v grep | awk '{sum+=$6} END {print sum/1024 " MB"}')
+          if [ -n "$mem" ] && [ "$mem" != " MB" ]; then
+            echo "  PHP $ver: ~$mem"
+          fi
+        done
+        echo ""
+        echo "PM2 Memory Usage:"
+        pm2 jlist 2>/dev/null | jq -r '.[] | "  \(.name): \(.monit.memory / 1024 / 1024 | floor) MB"' 2>/dev/null || echo "  (No processes)"
+      register: resources_audit
+      changed_when: false
+
+    - name: "💾 Resources Summary"
+      debug:
+        msg: "{{ resources_audit.stdout_lines }}"
+
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   ✅ AUDIT COMPLETE                                           ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"

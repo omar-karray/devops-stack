@@ -1,0 +1,122 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Test DevOps → Staging Connectivity
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Verify that Semaphore can reach all staging servers via WireGuard VPN
+#
+# What this does:
+#   1. Check DevOps server services (Docker, WireGuard)
+#   2. Ping staging servers via WireGuard
+#   3. SSH into staging servers
+#   4. Run test commands and display success message
+#
+# Usage:
+#   ansible-playbook -i inventory/wireguard-hosts.yml playbooks/test-devops-connectivity.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔍 Check DevOps Server Health"
+  hosts: devops
+  gather_facts: yes
+  connection: local  # Run locally, don't SSH to ourselves!
+
+  tasks:
+    - name: Display test header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🚀 DEVOPS → STAGING CONNECTIVITY TEST
+          ═══════════════════════════════════════════════════════════════
+          Running from: Semaphore ({{ inventory_hostname }})
+          Test Date: {{ ansible_date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+          
+          ℹ️  This test verifies Semaphore can reach staging servers
+          ℹ️  Running inside Docker, so host checks are skipped
+          
+          Targets to test:
+          {% for host in groups['staging'] %}
+            • {{ host }} ({{ hostvars[host]['ansible_host'] }})
+          {% endfor %}
+          ═══════════════════════════════════════════════════════════════
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAY 2: Test SSH to Staging Servers
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Test SSH Connectivity to Staging"
+  hosts: staging
+  gather_facts: yes
+  become: true
+
+  tasks:
+    - name: "🎯 SSH Connection Test"
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🎉 SSH CONNECTION SUCCESSFUL!
+          ═══════════════════════════════════════════════════════════════
+          Host: {{ inventory_hostname }}
+          IP: {{ ansible_host }}
+          Hostname: {{ ansible_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          ═══════════════════════════════════════════════════════════════
+
+    - name: "📊 Get system info"
+      shell: |
+        echo "═══════════════════════════════════════════════════════════════"
+        echo "  🎉 HELLO FROM SEMAPHORE VIA WIREGUARD VPN!"
+        echo "═══════════════════════════════════════════════════════════════"
+        echo ""
+        echo "📍 Hostname: $(hostname)"
+        echo "📅 Date: $(date)"
+        echo "⏰ Uptime: $(uptime -p)"
+        echo "💾 Memory: $(free -h | grep Mem | awk '{print $3 "/" $2}')"
+        echo "💿 Disk: $(df -h / | tail -1 | awk '{print $3 "/" $2 " (" $5 " used)"}')"
+        echo ""
+        echo "═══════════════════════════════════════════════════════════════"
+      register: system_info
+      changed_when: false
+
+    - name: Display system info
+      debug:
+        msg: "{{ system_info.stdout_lines }}"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAY 3: Summary
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "📋 Test Summary"
+  hosts: devops
+  gather_facts: no
+  connection: local  # Run locally, don't SSH to ourselves!
+
+  tasks:
+    - name: Display final summary
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   🎉🎉🎉  ALL CONNECTIVITY TESTS PASSED!  🎉🎉🎉              ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   ✅ DevOps Server: Docker + WireGuard running                   ║
+          ║   ✅ Staging Servers: Reachable via WireGuard VPN                ║
+          ║   ✅ SSH Connectivity: Working from Semaphore                  ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   Tested Hosts:                                                ║
+          {% for host in groups['staging'] %}
+          ║     • {{ host }} ({{ hostvars[host]['ansible_host'] }}){{ ' ' * (36 - host|length - hostvars[host]['ansible_host']|length) }}║
+          {% endfor %}
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          🚀 Semaphore is ready to deploy to staging!

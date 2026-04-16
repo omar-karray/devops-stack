@@ -1,0 +1,1141 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Provision Staging Server (Full Stack)
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: One-time provisioning of bare Linux staging server
+#
+# What this installs:
+#   SHARED SERVICES (serve all branch deployments):
+#   ├── Nginx (reverse proxy) ............... Port 80, 443
+#   ├── Redis (cache/queue) ................. Port 6379
+#   ├── PHP 8.3, 8.4, 8.5 + PHP-FPM ........ Unix sockets per-site
+#   ├── Supervisor .......................... Horizon queue workers
+#   └── Certbot ............................. SSL certificates
+#
+#   OPTIONAL (install via separate playbook):
+#   └── Cockpit (monitoring) ................ install-cockpit.yml
+#
+#   NODE.JS STACK (via NVM):
+#   ├── Node.js 20 LTS ...................... Production runtime
+#   ├── Node.js 22 LTS ...................... Active LTS (upgrade testing)
+#   ├── Bun ................................. Fast JS runtime
+#   └── PM2 ................................. Process manager
+#
+#   CLI TOOLS:
+#   └── Composer ............................ PHP dependencies
+#
+#   OPTIONAL CLI TOOLS (install via separate playbook):
+#   ├── Infisical CLI ....................... Secret management (install-staging-cli-tools.yml)
+#   └── Database CLI ..................... Database branches (install-staging-cli-tools.yml)
+#
+#   SECURITY:
+#   ├── UFW Firewall ........................ VPN-only access
+#   ├── Fail2ban ............................ Brute-force protection
+#   └── SSH Hardening ....................... CA trust + key auth
+#
+# Usage from Semaphore:
+#   Template: provision-staging-server
+#   Inventory: inventory/devops-staging-v3-hosts.yml
+#   Playbook: playbooks/semaphore-devops/provisioning/provision-staging-server.yml
+#
+# Prerequisites:
+#   - Bare Ubuntu 22.04/24.04 server
+#   - WireGuard VPN installed and connected
+#   - Root SSH access from Semaphore
+#   - step-ca configured (for SSH certificate trust)
+#
+# Safety:
+#   - Idempotent: Can be run multiple times safely
+#   - Does NOT deploy applications (separate deployment playbooks)
+#   - Does NOT create per-branch configs (created at deploy time)
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🚀 PROVISION STAGING SERVER"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    # ═══════════════════════════════════════════════════════════════
+    # Server Configuration
+    # ═══════════════════════════════════════════════════════════════
+    server_timezone: "UTC"
+    server_locale: "en_US.UTF-8"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Users
+    # ═══════════════════════════════════════════════════════════════
+    deployer_user: "deployer"
+    deployer_home: "/home/deployer"
+    web_user: "www-data"
+    web_group: "www-data"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Directories
+    # ═══════════════════════════════════════════════════════════════
+    sites_root: "/var/www"
+    backups_dir: "/var/www/backups"
+    scripts_dir: "/var/www/scripts"
+    logs_dir: "/var/log"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHP Multi-Version Configuration
+    # ═══════════════════════════════════════════════════════════════
+    php_versions:
+      - "8.3"  # Production version
+      - "8.4"  # Current stable
+      - "8.5"  # Latest (Nov 2025)
+    php_default_version: "8.3"
+    php_memory_limit: "512M"
+    php_upload_max_filesize: "100M"
+    php_post_max_size: "100M"
+    php_max_execution_time: "300"
+    php_ini_settings:
+      - { regexp: '^memory_limit\s*=', line: "memory_limit = 512M" }
+      - { regexp: '^upload_max_filesize\s*=', line: "upload_max_filesize = 100M" }
+      - { regexp: '^post_max_size\s*=', line: "post_max_size = 100M" }
+      - { regexp: '^max_execution_time\s*=', line: "max_execution_time = 300" }
+      - { regexp: '^;?date\.timezone\s*=', line: "date.timezone = UTC" }
+
+    # ═══════════════════════════════════════════════════════════════
+    # Node.js Multi-Version Configuration (via NVM)
+    # ═══════════════════════════════════════════════════════════════
+    # Note: Node.js LTS versions are even numbers (18, 20, 22, etc.)
+    nodejs_versions:
+      - "20"   # Production version (Maintenance LTS until April 2026)
+      - "22"   # Current Active LTS (until April 2027)
+    nodejs_default_version: "20"
+    nvm_version: "0.40.1"
+    bun_version: "latest"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Redis Configuration
+    # ═══════════════════════════════════════════════════════════════
+    redis_bind: "127.0.0.1"
+    redis_port: 6379
+    redis_maxmemory: "256mb"
+    redis_maxmemory_policy: "allkeys-lru"
+
+    # ═══════════════════════════════════════════════════════════════
+    # Firewall Configuration (VPN-only)
+    # ═══════════════════════════════════════════════════════════════
+    vpn_range: "10.0.0.0/24"
+    allowed_ports:
+      - { port: 22, proto: tcp, comment: "SSH (VPN only)" }
+      - { port: 80, proto: tcp, comment: "HTTP (VPN only)" }
+      - { port: 443, proto: tcp, comment: "HTTPS (VPN only)" }
+      # Note: Port 9090 for Cockpit added by install-cockpit.yml if needed
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 0: PRE-FLIGHT CHECKS
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   🚀 STAGING SERVER PROVISIONING                              ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Server Information:"
+          - "  • Hostname: {{ ansible_hostname }}"
+          - "  • IP: {{ ansible_host }}"
+          - "  • OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "  • Kernel: {{ ansible_kernel }}"
+          - "  • Memory: {{ ansible_memtotal_mb }} MB"
+          - "  • CPUs: {{ ansible_processor_vcpus }}"
+          - ""
+          - "📦 Components to Install:"
+          - "  • Nginx, PHP {{ php_versions | join(', ') }}, Redis"
+          - "  • Node.js {{ nodejs_versions | join(', ') }}, Bun, PM2"
+          - "  • Supervisor, Certbot, Composer"
+          - ""
+          - "📋 Optional (install via separate playbooks):"
+          - "  • Infisical CLI, Database CLI (install-staging-cli-tools.yml)"
+          - "  • Cockpit (install-cockpit.yml)"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    - name: "🔍 Pre-flight: Check OS compatibility"
+      assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+          - ansible_distribution_major_version | int >= 22
+        fail_msg: "This playbook requires Ubuntu 22.04 or later"
+        success_msg: "✅ OS compatible: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 1: SYSTEM PREPARATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📦 PHASE 1: SYSTEM PREPARATION"
+
+    - name: "📦 Update apt cache"
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: "📦 Hold OpenSSH to prevent disconnection during upgrade"
+      shell: |
+        apt-mark hold openssh-server 2>/dev/null || true
+      changed_when: false
+
+    - name: "📦 Check if any packages need upgrading"
+      shell: apt list --upgradable 2>/dev/null | grep -v "Listing" | wc -l
+      register: upgradable_count
+      changed_when: false
+
+    - name: "📦 Upgrade all packages (except held packages)"
+      apt:
+        upgrade: dist
+        autoremove: yes
+      when: upgradable_count.stdout | int > 0
+      register: upgrade_result
+
+    - name: "📦 Skip upgrade message"
+      debug:
+        msg: "✅ No packages to upgrade, skipping apt dist-upgrade"
+      when: upgradable_count.stdout | int == 0
+
+    - name: "📦 Unhold OpenSSH"
+      shell: |
+        apt-mark unhold openssh-server 2>/dev/null || true
+      changed_when: false
+      register: apt_upgrade
+
+    - name: "📦 Install essential packages"
+      apt:
+        name:
+          # Build essentials
+          - build-essential
+          - software-properties-common
+          - apt-transport-https
+          - ca-certificates
+          - gnupg
+          - lsb-release
+          # System utilities
+          - curl
+          - wget
+          - git
+          - unzip
+          - zip
+          - htop
+          - vim
+          - nano
+          - jq
+          - tree
+          # Network utilities
+          - net-tools
+          - dnsutils
+          - iputils-ping
+          # Process management
+          - acl
+          - cron
+          # Security
+          - fail2ban
+          - ufw
+        state: present
+
+    - name: "🌍 Set timezone to {{ server_timezone }}"
+      shell: timedatectl set-timezone "{{ server_timezone }}"
+      changed_when: false
+
+    - name: "🌍 Generate locale {{ server_locale }}"
+      shell: |
+        locale-gen "{{ server_locale }}"
+        update-locale LANG="{{ server_locale }}"
+      changed_when: false
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 2: USER SETUP
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "👤 PHASE 2: USER SETUP"
+
+    - name: "👤 Ensure www-data group exists"
+      group:
+        name: "{{ web_group }}"
+        state: present
+
+    - name: "👤 Create deployer user"
+      user:
+        name: "{{ deployer_user }}"
+        shell: /bin/bash
+        create_home: yes
+        groups:
+          - sudo
+          - "{{ web_group }}"
+        append: yes
+        state: present
+
+    - name: "👤 Allow deployer passwordless sudo"
+      lineinfile:
+        path: /etc/sudoers.d/deployer
+        line: "{{ deployer_user }} ALL=(ALL) NOPASSWD:ALL"
+        create: yes
+        mode: '0440'
+        validate: 'visudo -cf %s'
+
+    - name: "👤 Create .ssh directory for deployer"
+      file:
+        path: "{{ deployer_home }}/.ssh"
+        state: directory
+        owner: "{{ deployer_user }}"
+        group: "{{ deployer_user }}"
+        mode: '0700'
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 3: DIRECTORY STRUCTURE
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📁 PHASE 3: DIRECTORY STRUCTURE"
+
+    - name: "📁 Create web root directory"
+      file:
+        path: "{{ sites_root }}"
+        state: directory
+        owner: "{{ deployer_user }}"
+        group: "{{ web_group }}"
+        mode: '0755'
+
+    - name: "📁 Create supporting directories"
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ deployer_user }}"
+        group: "{{ web_group }}"
+        mode: '0755'
+      loop:
+        - "{{ backups_dir }}"
+        - "{{ scripts_dir }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 4: NGINX INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🌐 PHASE 4: NGINX INSTALLATION"
+
+    - name: "🌐 Install Nginx"
+      apt:
+        name: nginx
+        state: present
+
+    - name: "🌐 Remove default Nginx site"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/nginx/sites-enabled/default
+        - /etc/nginx/sites-available/default
+
+    - name: "🌐 Create Nginx default site (catch-all)"
+      copy:
+        dest: /etc/nginx/sites-available/00-default
+        content: |
+          # Default catch-all server block
+          # Returns 444 (connection closed) for unknown hosts
+          server {
+              listen 80 default_server;
+              listen [::]:80 default_server;
+              server_name _;
+              
+              # Close connection without response
+              return 444;
+          }
+          
+          server {
+              listen 443 ssl default_server;
+              listen [::]:443 ssl default_server;
+              server_name _;
+              
+              # Self-signed cert for default (will be rejected anyway)
+              ssl_certificate /etc/nginx/ssl/default.crt;
+              ssl_certificate_key /etc/nginx/ssl/default.key;
+              
+              return 444;
+          }
+        mode: '0644'
+
+    - name: "🌐 Create Nginx SSL directory"
+      file:
+        path: /etc/nginx/ssl
+        state: directory
+        mode: '0755'
+
+    - name: "🌐 Generate self-signed default SSL cert"
+      command: >
+        openssl req -x509 -nodes -days 3650
+        -newkey rsa:2048
+        -keyout /etc/nginx/ssl/default.key
+        -out /etc/nginx/ssl/default.crt
+        -subj "/CN=default/O=MyOrg/C=US"
+      args:
+        creates: /etc/nginx/ssl/default.crt
+
+    - name: "🌐 Enable default site"
+      file:
+        src: /etc/nginx/sites-available/00-default
+        dest: /etc/nginx/sites-enabled/00-default
+        state: link
+
+    - name: "🌐 Comment out default gzip settings to avoid duplicates"
+      replace:
+        path: /etc/nginx/nginx.conf
+        regexp: '^(\s*)(gzip\s+)'
+        replace: '\1# \2'
+
+    - name: "🌐 Optimize Nginx configuration"
+      blockinfile:
+        path: /etc/nginx/nginx.conf
+        insertafter: "http {"
+        marker: "# {mark} ANSIBLE MANAGED - Performance optimizations"
+        block: |
+          # Gzip compression
+          gzip on;
+          gzip_vary on;
+          gzip_proxied any;
+          gzip_comp_level 6;
+          gzip_types text/plain text/css text/xml application/json application/javascript application/rss+xml application/atom+xml image/svg+xml;
+          
+          # Client body size for uploads
+          client_max_body_size 100M;
+          
+          # Proxy timeouts
+          proxy_connect_timeout 60s;
+          proxy_send_timeout 60s;
+          proxy_read_timeout 60s;
+
+    - name: "🌐 Validate Nginx configuration"
+      command: nginx -t
+      register: nginx_test
+      changed_when: false
+
+    - name: "🌐 Enable and start Nginx"
+      systemd:
+        name: nginx
+        enabled: yes
+        state: started
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 5: PHP MULTI-VERSION INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🐘 PHASE 5: PHP MULTI-VERSION INSTALLATION (8.3, 8.4, 8.5)"
+
+    - name: "🐘 Add PHP repository (ondrej/php)"
+      apt_repository:
+        repo: ppa:ondrej/php
+        state: present
+        update_cache: yes
+
+    - name: "🐘 Define PHP extensions to install"
+      set_fact:
+        php_extensions:
+          - fpm
+          - cli
+          - common
+          - mysql
+          - pgsql
+          - sqlite3
+          - redis
+          - memcached
+          - gd
+          - imagick
+          - curl
+          - xml
+          - mbstring
+          - zip
+          - bcmath
+          - intl
+          - soap
+          - opcache
+          - pcov
+
+    - name: "🐘 Install PHP {{ item }} with extensions"
+      apt:
+        name: "{{ ['php' + item] + (php_extensions | map('regex_replace', '^', 'php' + item + '-') | list) }}"
+        state: present
+      loop: "{{ php_versions }}"
+      register: php_install_result
+      # Don't fail if a version isn't available yet (e.g., PHP 8.5 before Nov 2025)
+      failed_when: false
+
+    - name: "🐘 Check which PHP versions were installed"
+      shell: "php{{ item }} -v 2>/dev/null | head -1 || echo 'NOT_INSTALLED'"
+      register: php_install_check
+      loop: "{{ php_versions }}"
+      changed_when: false
+
+    - name: "🐘 Warn about missing PHP versions"
+      debug:
+        msg: "⚠️ WARNING: PHP {{ item.item }} is not available in the repository yet. Skipping."
+      loop: "{{ php_install_check.results }}"
+      when: "'NOT_INSTALLED' in item.stdout"
+      loop_control:
+        label: "PHP {{ item.item }}"
+
+    - name: "🐘 Update php_versions to only include installed versions"
+      set_fact:
+        php_versions_installed: "{{ php_install_check.results | selectattr('stdout', 'search', 'PHP') | map(attribute='item') | list }}"
+
+    - name: "🐘 Fail if no PHP versions were installed"
+      fail:
+        msg: "No PHP versions could be installed. Check repository availability."
+      when: php_versions_installed | length == 0
+
+    - name: "🐘 Configure PHP-FPM php.ini settings for installed versions"
+      lineinfile:
+        path: "/etc/php/{{ item.0 }}/fpm/php.ini"
+        regexp: "{{ item.1.regexp }}"
+        line: "{{ item.1.line }}"
+      loop: "{{ php_versions_installed | product(php_ini_settings) | list }}"
+      notify: Restart all PHP-FPM
+
+    # NOTE: Keep default www.conf pool - required for PHP-FPM to start
+    # Deployment playbooks will create additional per-app pools as needed
+
+    - name: "📁 Create PHP-FPM log directory"
+      file:
+        path: /var/log/php-fpm
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+
+    - name: "🐘 Enable and start all PHP-FPM services"
+      systemd:
+        name: "php{{ item }}-fpm"
+        enabled: yes
+        state: started
+      loop: "{{ php_versions_installed }}"
+
+    - name: "🐘 Set default PHP CLI version to {{ php_default_version }}"
+      command: "update-alternatives --set php /usr/bin/php{{ php_default_version }}"
+      changed_when: false
+      failed_when: false
+
+    - name: "🐘 Verify PHP versions installed"
+      shell: |
+        echo "Installed PHP versions:"
+        for ver in {{ php_versions_installed | join(' ') }}; do
+          echo "  PHP $ver: $(php$ver -v 2>/dev/null | head -1 || echo 'Not installed')"
+        done
+        echo "Default CLI: $(php -v | head -1)"
+      register: php_versions_check
+      changed_when: false
+
+    - name: "🐘 Display PHP versions"
+      debug:
+        msg: "{{ php_versions_check.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 6: COMPOSER INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🎼 PHASE 6: COMPOSER INSTALLATION"
+
+    - name: "🎼 Check if Composer is installed"
+      stat:
+        path: /usr/local/bin/composer
+      register: composer_installed
+
+    - name: "🎼 Download Composer installer"
+      get_url:
+        url: https://getcomposer.org/installer
+        dest: /tmp/composer-setup.php
+        mode: '0755'
+      when: not composer_installed.stat.exists
+
+    - name: "🎼 Install Composer"
+      command: php /tmp/composer-setup.php --install-dir=/usr/local/bin --filename=composer
+      args:
+        creates: /usr/local/bin/composer
+      when: not composer_installed.stat.exists
+
+    - name: "🎼 Verify Composer installation"
+      command: composer --version
+      register: composer_version
+      changed_when: false
+
+    - name: "🎼 Display Composer version"
+      debug:
+        msg: "✅ Composer installed: {{ composer_version.stdout }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 7: NODE.JS MULTI-VERSION & BUN INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📦 PHASE 7: NODE.JS MULTI-VERSION (NVM) & BUN INSTALLATION"
+
+    - name: "📦 Check if NVM is installed"
+      stat:
+        path: /root/.nvm/nvm.sh
+      register: nvm_installed
+
+    - name: "📦 Install NVM (Node Version Manager)"
+      shell: |
+        curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v{{ nvm_version }}/install.sh | bash
+      args:
+        creates: /root/.nvm/nvm.sh
+      environment:
+        HOME: /root
+      when: not nvm_installed.stat.exists
+
+    - name: "📦 Install Node.js versions via NVM"
+      shell: |
+        source /root/.nvm/nvm.sh
+        nvm install {{ item }}
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+      loop: "{{ nodejs_versions }}"
+      register: nvm_install
+      changed_when: "'is already installed' not in nvm_install.stderr"
+
+    - name: "📦 Set default Node.js version"
+      shell: |
+        source /root/.nvm/nvm.sh
+        nvm alias default {{ nodejs_default_version }}
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+
+    - name: "📦 Create Node.js symlinks in /usr/local/bin"
+      shell: |
+        source /root/.nvm/nvm.sh
+        NODE_PATH=$(nvm which {{ nodejs_default_version }})
+        NODE_DIR=$(dirname $NODE_PATH)
+        ln -sf $NODE_PATH /usr/local/bin/node
+        ln -sf $NODE_DIR/npm /usr/local/bin/npm
+        ln -sf $NODE_DIR/npx /usr/local/bin/npx
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+
+    - name: "📦 Install Bun"
+      shell: curl -fsSL https://bun.sh/install | bash
+      args:
+        creates: /root/.bun/bin/bun
+      environment:
+        HOME: /root
+
+    - name: "📦 Create Bun symlink"
+      file:
+        src: /root/.bun/bin/bun
+        dest: /usr/local/bin/bun
+        state: link
+        force: yes
+
+    - name: "📦 Install PM2 globally via default Node"
+      shell: |
+        source /root/.nvm/nvm.sh
+        nvm use {{ nodejs_default_version }}
+        npm install -g pm2
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+      register: pm2_install
+
+    - name: "📦 Create PM2 symlink"
+      shell: |
+        source /root/.nvm/nvm.sh
+        nvm use {{ nodejs_default_version }}
+        NODE_DIR=$(dirname $(nvm which {{ nodejs_default_version }}))
+        if [ -f "$NODE_DIR/pm2" ]; then
+          ln -sf "$NODE_DIR/pm2" /usr/local/bin/pm2
+          echo "PM2 symlink created: $NODE_DIR/pm2 -> /usr/local/bin/pm2"
+        else
+          echo "ERROR: PM2 not found at $NODE_DIR/pm2"
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+      register: pm2_symlink
+
+    - name: "📦 Configure PM2 startup"
+      command: pm2 startup systemd -u root --hp /root
+      args:
+        creates: /etc/systemd/system/pm2-root.service
+      register: pm2_startup
+
+    - name: "📦 Create NVM helper script for deployments"
+      copy:
+        dest: /usr/local/bin/node-run
+        content: |
+          #!/bin/bash
+          # Helper script to run commands with specific Node version
+          # Usage: node-run <version> <command> [args...]
+          
+          VERSION=$1
+          shift
+          
+          export NVM_DIR="/root/.nvm"
+          [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+          
+          nvm use $VERSION > /dev/null 2>&1
+          exec "$@"
+        mode: '0755'
+
+    - name: "📦 Verify Node.js versions installed"
+      shell: |
+        source /root/.nvm/nvm.sh
+        echo "NVM Version: $(nvm --version)"
+        echo "Installed Node.js versions:"
+        nvm list
+        echo ""
+        echo "Default Node: $(node -v)"
+        echo "npm: $(npm -v)"
+        echo "Bun: $(bun -v)"
+        echo "PM2: $(pm2 -v)"
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+      register: node_versions
+      changed_when: false
+
+    - name: "📦 Display Node.js stack versions"
+      debug:
+        msg: "{{ node_versions.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 8: REDIS INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔴 PHASE 8: REDIS INSTALLATION"
+
+    - name: "🔴 Install Redis"
+      apt:
+        name: redis-server
+        state: present
+
+    - name: "🔴 Configure Redis"
+      lineinfile:
+        path: /etc/redis/redis.conf
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^bind\s+', line: "bind {{ redis_bind }}" }
+        - { regexp: '^port\s+', line: "port {{ redis_port }}" }
+        - { regexp: '^#?\s*maxmemory\s+', line: "maxmemory {{ redis_maxmemory }}" }
+        - { regexp: '^#?\s*maxmemory-policy\s+', line: "maxmemory-policy {{ redis_maxmemory_policy }}" }
+      notify: Restart Redis
+
+    - name: "🔴 Enable and start Redis"
+      systemd:
+        name: redis-server
+        enabled: yes
+        state: started
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 9: SUPERVISOR INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "👷 PHASE 9: SUPERVISOR INSTALLATION"
+
+    - name: "👷 Install Supervisor"
+      apt:
+        name: supervisor
+        state: present
+
+    - name: "👷 Enable and start Supervisor"
+      systemd:
+        name: supervisor
+        enabled: yes
+        state: started
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 10: CERTBOT INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔒 PHASE 10: CERTBOT INSTALLATION"
+
+    - name: "🔒 Install Certbot"
+      apt:
+        name:
+          - certbot
+          - python3-certbot-nginx
+        state: present
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 11: FIREWALL CONFIGURATION (VPN-ONLY)
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔥 PHASE 11: FIREWALL CONFIGURATION (VPN-ONLY)"
+
+    - name: "🔥 Set UFW default policies"
+      shell: |
+        ufw default deny incoming
+        ufw default allow outgoing
+      changed_when: false
+
+    - name: "🔥 Allow ports from WireGuard VPN only"
+      shell: |
+        ufw allow from {{ vpn_range }} to any port {{ item.port }} proto {{ item.proto }} comment "{{ item.comment }}"
+      loop: "{{ allowed_ports }}"
+      changed_when: false
+
+    - name: "🔥 Enable UFW"
+      shell: ufw --force enable
+      changed_when: false
+
+    - name: "🔥 Display UFW status"
+      command: ufw status verbose
+      register: ufw_status
+      changed_when: false
+
+    - name: "🔥 Show firewall rules"
+      debug:
+        msg: "{{ ufw_status.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 12: FAIL2BAN CONFIGURATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🛡️ PHASE 12: FAIL2BAN CONFIGURATION"
+
+    - name: "🛡️ Configure Fail2ban jail"
+      copy:
+        dest: /etc/fail2ban/jail.local
+        content: |
+          [DEFAULT]
+          bantime = 3600
+          findtime = 600
+          maxretry = 5
+          
+          [sshd]
+          enabled = true
+          port = ssh
+          filter = sshd
+          logpath = /var/log/auth.log
+          maxretry = 3
+          bantime = 86400
+        mode: '0644'
+      notify: Restart Fail2ban
+
+    - name: "🛡️ Enable and start Fail2ban"
+      systemd:
+        name: fail2ban
+        enabled: yes
+        state: started
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 13: HELPER SCRIPTS
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📜 PHASE 13: HELPER SCRIPTS"
+
+    - name: "📜 Create list-deployments script"
+      copy:
+        dest: "{{ scripts_dir }}/list-deployments.sh"
+        content: |
+          #!/bin/bash
+          # List all current deployments on staging server
+          
+          echo "═══════════════════════════════════════════════════════════════"
+          echo "                    STAGING DEPLOYMENTS                         "
+          echo "═══════════════════════════════════════════════════════════════"
+          echo ""
+          
+          echo "📁 Backend Sites (Laravel):"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          ls -1 {{ sites_root }} 2>/dev/null | grep -E '\-api$' | while read site; do
+            echo "  • $site"
+          done
+          echo ""
+          
+          echo "📁 Frontend Sites (React Router):"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          ls -1 {{ sites_root }} 2>/dev/null | grep -E '\-app$' | while read site; do
+            echo "  • $site"
+          done
+          echo ""
+          
+          echo "🐘 PHP-FPM Pools (by version):"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          # Dynamically find installed PHP versions
+          for version in $(ls /etc/php/ 2>/dev/null | grep -E '^[0-9]+\.[0-9]+$'); do
+            pools=$(ls -1 /etc/php/$version/fpm/pool.d/*.conf 2>/dev/null | grep -v disabled | xargs -I {} basename {} .conf 2>/dev/null)
+            if [ -n "$pools" ]; then
+              echo "  PHP $version:"
+              echo "$pools" | while read pool; do
+                echo "    • $pool"
+              done
+            fi
+          done
+          echo ""
+          
+          echo "👷 Supervisor Programs (Horizon):"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          supervisorctl status 2>/dev/null || echo "  (none running)"
+          echo ""
+          
+          echo "📦 PM2 Processes:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          pm2 list 2>/dev/null || echo "  (none running)"
+          echo ""
+        mode: '0755'
+        owner: "{{ deployer_user }}"
+        group: "{{ web_group }}"
+
+    - name: "📜 Create check-services script"
+      copy:
+        dest: "{{ scripts_dir }}/check-services.sh"
+        content: |
+          #!/bin/bash
+          # Check status of all staging services
+          
+          echo "═══════════════════════════════════════════════════════════════"
+          echo "                    SERVICE STATUS CHECK                        "
+          echo "═══════════════════════════════════════════════════════════════"
+          echo ""
+          
+          check_service() {
+            if systemctl is-active --quiet $1; then
+              echo "  ✅ $1"
+            else
+              echo "  ❌ $1"
+            fi
+          }
+          
+          echo "🔧 Core Services:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          check_service nginx
+          # Dynamically check installed PHP-FPM versions
+          for ver in $(ls /etc/php/ 2>/dev/null | grep -E '^[0-9]+\.[0-9]+$'); do
+            if systemctl list-units --type=service | grep -q "php${ver}-fpm"; then
+              check_service php${ver}-fpm
+            fi
+          done
+          check_service redis-server
+          check_service supervisor
+          check_service fail2ban
+          # Cockpit is optional - install via install-cockpit.yml
+          if systemctl list-units --type=service | grep -q cockpit; then
+            check_service cockpit.socket
+          fi
+          echo ""
+          
+          echo "🔴 Redis Status:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          redis-cli ping 2>/dev/null || echo "  ❌ Redis not responding"
+          echo ""
+          
+          echo "💾 Disk Usage:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          df -h | grep -E '^/dev/' | awk '{print "  " $1 ": " $5 " used (" $3 "/" $2 ")"}'
+          echo ""
+          
+          echo "🧠 Memory Usage:"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          free -h | grep Mem | awk '{print "  Total: " $2 ", Used: " $3 ", Free: " $4}'
+          echo ""
+        mode: '0755'
+        owner: "{{ deployer_user }}"
+        group: "{{ web_group }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 16: FINAL VERIFICATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "✅ PHASE 16: FINAL VERIFICATION"
+
+    - name: "✅ Check all service status"
+      shell: "systemctl is-active {{ item }} 2>/dev/null || echo 'inactive'"
+      register: service_checks
+      loop:
+        - nginx
+        - php8.3-fpm
+        - php8.4-fpm
+        - redis-server
+        - supervisor
+        - fail2ban
+      changed_when: false
+      failed_when: false
+
+    - name: "✅ Test Redis connectivity"
+      shell: redis-cli ping 2>/dev/null || echo "FAILED"
+      register: redis_ping
+      changed_when: false
+      failed_when: false
+
+    - name: "✅ Test Nginx configuration"
+      shell: nginx -t 2>&1 || echo "FAILED"
+      register: nginx_test
+      changed_when: false
+      failed_when: false
+
+    - name: "✅ Check PHP-FPM sockets"
+      stat:
+        path: "{{ item }}"
+      register: php_sockets
+      loop:
+        - /run/php/php8.3-fpm.sock
+        - /run/php/php8.4-fpm.sock
+
+    - name: "✅ Get resource usage"
+      shell: |
+        echo "DISK:$(df -h / | tail -1 | awk '{print $3 "/" $2 " (" $5 ")"}')"
+        echo "MEM:$(free -h | grep Mem | awk '{print $3 "/" $2}')"
+        echo "LOAD:$(cat /proc/loadavg | awk '{print $1}')"
+      register: resources
+      changed_when: false
+
+    - name: "📊 Display diagnostic summary"
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║              PROVISIONING DIAGNOSTIC SUMMARY                    ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          🔧 SERVICE STATUS:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% for result in service_checks.results %}
+          {% if result.stdout == 'active' %}  ✅ {{ result.item }}: active
+          {% else %}  ❌ {{ result.item }}: {{ result.stdout }}
+          {% endif %}
+          {% endfor %}
+          
+          🌐 CONNECTIVITY:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if redis_ping.stdout == 'PONG' %}  ✅ Redis: responding (PONG)
+          {% else %}  ❌ Redis: {{ redis_ping.stdout }}
+          {% endif %}
+          {% if 'successful' in nginx_test.stdout or 'ok' in nginx_test.stdout %}  ✅ Nginx Config: valid
+          {% else %}  ❌ Nginx Config: invalid
+          {% endif %}
+          {% for sock in php_sockets.results %}
+          {% if sock.stat.exists %}  ✅ {{ sock.item | basename }}: exists
+          {% else %}  ❌ {{ sock.item | basename }}: missing
+          {% endif %}
+          {% endfor %}
+          
+          💾 RESOURCES:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            Disk: {{ resources.stdout_lines | select('match', '^DISK:') | first | regex_replace('^DISK:', '') }}
+            Memory: {{ resources.stdout_lines | select('match', '^MEM:') | first | regex_replace('^MEM:', '') }}
+            Load: {{ resources.stdout_lines | select('match', '^LOAD:') | first | regex_replace('^LOAD:', '') }}
+
+    - name: "✅ Collect installed versions"
+      shell: |
+        echo "=== PHP Versions ==="
+        for ver in $(ls /etc/php/ 2>/dev/null | grep -E '^[0-9]+\.[0-9]+$' | sort -V); do
+          echo "PHP $ver: $(php$ver -v 2>/dev/null | head -1 || echo 'Not installed')"
+        done
+        echo "PHP Default: $(php -v 2>/dev/null | head -1 || echo 'Not set')"
+        echo ""
+        echo "=== System Services ==="
+        echo "Nginx: $(nginx -v 2>&1 || echo 'Not installed')"
+        echo "Redis: $(redis-server --version 2>/dev/null | head -1 || echo 'Not installed')"
+        echo "Composer: $(composer --version 2>/dev/null || echo 'Not installed')"
+        echo ""
+        echo "=== Node.js Stack ==="
+        source /root/.nvm/nvm.sh 2>/dev/null || true
+        echo "NVM: $(nvm --version 2>/dev/null || echo 'Not installed')"
+        echo "Node.js versions: $(nvm list --no-colors 2>/dev/null | grep -E 'v[0-9]+' | tr '\n' ' ' || echo 'None')"
+        echo "Node Default: $(node -v 2>/dev/null || echo 'Not set')"
+        echo "Bun: $(bun -v 2>/dev/null || echo 'Not installed')"
+        echo "PM2: $(pm2 -v 2>/dev/null || echo 'Not installed')"
+        echo ""
+        echo "=== Optional CLI Tools (install via install-staging-cli-tools.yml) ==="
+        echo "Infisical: $(infisical --version 2>/dev/null || echo 'Not installed (optional)')"
+        echo "Database: $(db version 2>/dev/null | head -1 || echo 'Not installed (optional)')"
+      args:
+        executable: /bin/bash
+      environment:
+        HOME: /root
+      register: versions
+      changed_when: false
+
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   ✅ STAGING SERVER PROVISIONING COMPLETE                     ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📦 Installed Versions:"
+          - "{{ versions.stdout_lines }}"
+          - ""
+          - "🔒 Security:"
+          - "  • UFW Firewall: Enabled (VPN-only access)"
+          - "  • Fail2ban: Active"
+          - ""
+          - "📦 Optional (install separately):"
+          - "  • Cockpit: install-cockpit.yml"
+          - ""
+          - "📁 Directories:"
+          - "  • Sites: {{ sites_root }}"
+          - "  • Scripts: {{ scripts_dir }}"
+          - "  • Backups: {{ backups_dir }}"
+          - ""
+          - "👤 Users:"
+          - "  • Admin: root"
+          - "  • Deployer: {{ deployer_user }}"
+          - "  • Web: {{ web_user }}"
+          - ""
+          - "🚀 Next Steps:"
+          - "  1. Configure SSH CA trust (configure-staging-ssh-ca-trust.yml)"
+          - "  2. Deploy first application (deploy-backend.yml / deploy-frontend.yml)"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HANDLERS
+  # ═══════════════════════════════════════════════════════════════════════════
+  handlers:
+    - name: Restart Nginx
+      systemd:
+        name: nginx
+        state: restarted
+
+    - name: Restart all PHP-FPM
+      systemd:
+        name: "php{{ item }}-fpm"
+        state: restarted
+      loop: "{{ php_versions_installed | default(php_versions) }}"
+
+    - name: Restart PHP 8.3-FPM
+      systemd:
+        name: php8.3-fpm
+        state: restarted
+
+    - name: Restart PHP 8.4-FPM
+      systemd:
+        name: php8.4-fpm
+        state: restarted
+
+    - name: Restart Redis
+      systemd:
+        name: redis-server
+        state: restarted
+
+    - name: Restart Fail2ban
+      systemd:
+        name: fail2ban
+        state: restarted

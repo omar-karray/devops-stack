@@ -1,0 +1,430 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Test Semaphore → Staging Connectivity with SSH Certificates
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Verify Semaphore can access staging servers using SSH certificates
+#          from step-ca (simulating real deployment workflow)
+#
+# What this tests:
+#   1. Semaphore can reach step-ca (http://step-ca:9000)
+#   2. Semaphore can request SSH certificates
+#   3. Certificates work for SSH authentication to staging
+#   4. This proves deployments will work!
+#
+# Usage from Semaphore:
+#   Template: test-semaphore-staging-connectivity
+#   Inventory: inventory/test-smallstep-server.yml
+#   Playbook: playbooks/semaphore-devops/diagnostics/test-semaphore-staging-connectivity.yml
+#   Extra Args: -v
+#
+# Prerequisites:
+#   - step-ca deployed and healthy
+#   - Staging server configured to trust CA (configure-staging-ssh-ca-trust.yml)
+#   - step CLI installed in Semaphore
+#
+# Expected Result:
+#   ✅ Certificate issued by step-ca
+#   ✅ SSH connection successful using certificate
+#   ✅ Deployment workflow validated
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 TEST: Semaphore → Staging Connectivity with Certificates"
+  hosts: localhost
+  gather_facts: yes
+  connection: local
+
+  vars:
+    # step-ca configuration (internal Docker network)
+    step_ca_url: "http://step-ca:9000"
+    
+    # Test certificate settings
+    test_key_path: "/tmp/semaphore-test-key"
+    test_cert_path: "/tmp/semaphore-test-key-cert.pub"
+    cert_ttl: "30m"
+    cert_principal: "root"
+    
+    # Staging server (from inventory)
+    staging_host: "{{ groups['staging'][0] }}"
+    staging_ip: "{{ hostvars[staging_host]['ansible_host'] }}"
+
+  tasks:
+    - name: "ℹ️ Test Overview"
+      debug:
+        msg:
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   🧪 SEMAPHORE → STAGING CONNECTIVITY TEST                    ║"
+          - "║      (Using SSH Certificates from step-ca)                    ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Test Configuration:"
+          - "  • CA URL: https://step-ca:9000 (internal Docker network)"
+          - "  • Root Cert: /opt/devops-stack/data/step-ca/certs/root_ca.crt"
+          - "  • Target: {{ staging_host }} ({{ staging_ip }})"
+          - "  • Certificate TTL: {{ cert_ttl }}"
+          - "  • Principal: {{ cert_principal }}"
+          - ""
+          - "🎯 This simulates a real deployment workflow:"
+          - "   1. Request certificate from step-ca"
+          - "   2. Use certificate for SSH authentication"
+          - "   3. Run deployment commands"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 1: Verify step-ca is Reachable
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🏥 STEP 1: Check step-ca connectivity"
+      uri:
+        url: "{{ step_ca_url }}/roots.pem"
+        method: GET
+        validate_certs: false
+        timeout: 10
+      register: ca_health
+      failed_when: false
+
+    - name: "📊 STEP 1 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 1: step-ca Connectivity Check
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if ca_health.status is defined and ca_health.status > 0 %}
+          ✅ PASS - step-ca is reachable (responded with status {{ ca_health.status }})
+             URL: {{ step_ca_url }}
+             Docker Network: Same network as Semaphore ✅
+          {% else %}
+          ❌ FAIL - step-ca is not reachable
+             Error: {{ ca_health.msg | default('Connection failed') }}
+          {% endif %}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    - name: "❌ Abort if CA is not reachable"
+      fail:
+        msg: "step-ca is not reachable. Check Docker network configuration."
+      when: ca_health.status is not defined or ca_health.status == -1
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 2: Generate SSH Key Pair
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔑 STEP 2: Generate temporary SSH key pair"
+      command: >
+        ssh-keygen -t ed25519 
+        -f {{ test_key_path }} 
+        -N "" 
+        -C "semaphore-test-{{ ansible_date_time.epoch }}"
+      args:
+        creates: "{{ test_key_path }}"
+      register: key_generation
+
+    - name: "📊 STEP 2 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 2: SSH Key Generation
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ PASS - SSH key pair generated
+             Private Key: {{ test_key_path }}
+             Public Key: {{ test_key_path }}.pub
+             Type: ed25519
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 3: Verify step CLI is Available
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📦 STEP 3: Check step CLI availability"
+      command: step version
+      register: step_version_check
+      changed_when: false
+      failed_when: step_version_check.rc != 0
+
+    - name: "📊 STEP 3 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 3: step CLI Availability Check
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ PASS - step CLI is available (mounted from host)
+             Version: {{ step_version_check.stdout_lines[0] }}
+             Path: /usr/local/bin/step (read-only mount)
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 4: Get CA Root Certificate (from mounted volume)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📥 STEP 4: Check if step-ca root cert exists in mounted volume"
+      stat:
+        path: /opt/devops-stack/data/step-ca/certs/root_ca.crt
+      register: root_cert_stat
+
+    - name: "📊 STEP 4 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 4: CA Root Certificate Access
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if root_cert_stat.stat.exists %}
+          ✅ PASS - Root certificate accessible
+             Path: /opt/devops-stack/data/step-ca/certs/root_ca.crt
+             Size: {{ root_cert_stat.stat.size }} bytes
+             Source: Mounted step-ca data volume (read-only)
+          {% else %}
+          ❌ FAIL - Root certificate not found in mounted volume
+             Expected: /opt/devops-stack/data/step-ca/certs/root_ca.crt
+          {% endif %}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    - name: "❌ Abort if root cert not accessible"
+      fail:
+        msg: "Root certificate not found in mounted step-ca volume"
+      when: not root_cert_stat.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 5: Request SSH Certificate from step-ca
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📜 STEP 5a: List available provisioners"
+      shell: |
+        export STEPPATH=/tmp/.step
+        mkdir -p $STEPPATH
+        
+        # Get CA root certificate path
+        ROOT_CERT="/opt/devops-stack/data/step-ca/certs/root_ca.crt"
+        
+        # Initialize step CLI with CA (NO --install to avoid sudo requirement)
+        step ca bootstrap \
+          --ca-url="https://step-ca:9000" \
+          --fingerprint=$(step certificate fingerprint "$ROOT_CERT") \
+          --force
+        
+        # List available provisioners
+        echo "Available provisioners:"
+        step ca provisioner list --ca-url="https://step-ca:9000" --root="$ROOT_CERT" || echo "Failed to list provisioners"
+      register: provisioner_list
+      failed_when: false
+      environment:
+        STEPPATH: /tmp/.step
+
+    - name: "📊 Available Provisioners"
+      debug:
+        msg: "{{ provisioner_list.stdout_lines }}"
+
+    - name: "📜 STEP 5b: Get admin provisioner password from Semaphore environment"
+      set_fact:
+        # Read from Semaphore environment variable (set in Semaphore UI)
+        # Variable name: STEP_CA_ADMIN_PASSWORD
+        admin_provisioner_password: "{{ lookup('env', 'STEP_CA_ADMIN_PASSWORD') }}"
+      
+    - name: "🔍 Verify admin password is set"
+      fail:
+        msg: "STEP_CA_ADMIN_PASSWORD environment variable is not set in Semaphore!"
+      when: admin_provisioner_password == ""
+
+    - name: "📜 STEP 5c: Generate one-time token for SSH USER certificate"
+      shell: |
+        export STEPPATH=/tmp/.step
+        ROOT_CERT="/opt/devops-stack/data/step-ca/certs/root_ca.crt"
+        
+        # Use admin provisioner password
+        ADMIN_PASSWORD="{{ admin_provisioner_password }}"
+        
+        # Generate token for SSH USER certificate (NOT --host!)
+        # --host = server authentication (host cert)
+        # no --host = client authentication (user cert) ✅
+        step ca token \
+          --ca-url="https://step-ca:9000" \
+          --root="$ROOT_CERT" \
+          --provisioner="admin" \
+          --provisioner-password-file=<(echo "$ADMIN_PASSWORD") \
+          --ssh \
+          {{ cert_principal }}
+      register: ca_token
+      failed_when: false
+      environment:
+        STEPPATH: /tmp/.step
+      args:
+        executable: /bin/bash
+
+    - name: "📊 Token Generation Result"
+      debug:
+        msg: |
+          Token Generated: {% if ca_token.rc == 0 %}✅ YES{% else %}❌ NO{% endif %}
+          {% if ca_token.rc != 0 %}
+          Error: {{ ca_token.stderr }}
+          {% endif %}
+          Token (first 50 chars): {{ ca_token.stdout[:50] }}...
+
+    # Note: Must use PUBLIC key (.pub) not private key for signing!
+    # User certificate (not --host) for authenticating TO servers
+    - name: "📜 STEP 5d: Request SSH certificate using token"
+      shell: |
+        set -x  # Verbose output for debugging
+        export STEPPATH=/tmp/.step
+        
+        # 30 second timeout to prevent hanging
+        timeout 30s step ssh certificate \
+          --ca-url=https://step-ca:9000 \
+          --root=/opt/devops-stack/data/step-ca/certs/root_ca.crt \
+          --token='{{ ca_token.stdout | trim }}' \
+          --principal='{{ cert_principal }}' \
+          --not-after='{{ cert_ttl }}' \
+          --no-password \
+          --insecure \
+          --force \
+          '{{ test_key_path }}.pub' \
+          '{{ test_cert_path }}' 2>&1
+        
+        EXIT_CODE=$?
+        echo "Exit code: $EXIT_CODE"
+        exit $EXIT_CODE
+      register: cert_request
+      failed_when: false
+      when: ca_token.rc == 0
+      args:
+        executable: /bin/bash
+
+    - name: "🔍 Verify certificate was created"
+      stat:
+        path: "{{ test_cert_path }}"
+      register: cert_stat
+
+    - name: "📊 STEP 5 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 5: SSH Certificate Issuance (via Token)
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if cert_stat.stat.exists %}
+          ✅ PASS - Certificate issued successfully
+             Certificate: {{ test_cert_path }}
+             Principal: {{ cert_principal }}
+             TTL: {{ cert_ttl }}
+             Size: {{ cert_stat.stat.size }} bytes
+             Method: Token-based authentication (admin provisioner)
+          {% elif ca_token.rc != 0 %}
+          ❌ FAIL - Token generation failed
+             Return Code: {{ ca_token.rc }}
+             Error: {{ ca_token.stderr | default('Unknown error') }}
+          {% else %}
+          ❌ FAIL - Certificate issuance failed
+             Return Code: {{ cert_request.rc | default('N/A') }}
+             
+             Stdout:
+             {{ cert_request.stdout | default('(empty)') }}
+             
+             Stderr:
+             {{ cert_request.stderr | default('(empty)') }}
+          {% endif %}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    - name: "❌ Abort if certificate issuance failed"
+      fail:
+        msg: "Failed to issue SSH certificate from step-ca"
+      when: not cert_stat.stat.exists
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 6: Test SSH Connection with Certificate
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔌 STEP 6: Test SSH connection using certificate"
+      shell: |
+        ssh -v \
+          -i {{ test_key_path }} \
+          -o CertificateFile={{ test_cert_path }} \
+          -o StrictHostKeyChecking=no \
+          -o UserKnownHostsFile=/dev/null \
+          -o ConnectTimeout=10 \
+          {{ cert_principal }}@{{ staging_ip }} \
+          "echo '✅ Certificate authentication successful!' && hostname && uptime"
+      register: cert_ssh_test
+      failed_when: false
+
+    - name: "📊 STEP 6 Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 6: SSH Connection with Certificate
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if cert_ssh_test.rc == 0 %}
+          ✅ PASS - SSH connection successful with certificate!
+             Target: {{ cert_principal }}@{{ staging_ip }}
+          
+          Server Response:
+          {{ cert_ssh_test.stdout }}
+          {% else %}
+          ❌ FAIL - SSH connection failed
+             Return Code: {{ cert_ssh_test.rc }}
+             Error: {{ cert_ssh_test.stderr | default('Unknown error') }}
+          {% endif %}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    - name: "❌ Abort if certificate authentication didn't work"
+      fail:
+        msg: "Certificate authentication test failed!"
+      when: cert_ssh_test.rc != 0
+
+    # ═══════════════════════════════════════════════════════════════
+    # CLEANUP: Remove Test Files
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🧹 Cleanup: Remove test files"
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ test_key_path }}"
+        - "{{ test_key_path }}.pub"
+        - "{{ test_cert_path }}"
+        - "/tmp/step-ca-root.crt"
+        - "/tmp/.step"
+      ignore_errors: yes
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 FINAL TEST SUMMARY"
+      debug:
+        msg:
+          - ""
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   🎉🎉🎉  ALL TESTS PASSED!  🎉🎉🎉                          ║"
+          - "║                                                                ║"
+          - "╠════════════════════════════════════════════════════════════════╣"
+          - "║                                                                ║"
+          - "║   📊 TEST RESULTS SUMMARY                                      ║"
+          - "║                                                                ║"
+          - "╠════════════════════════════════════════════════════════════════╣"
+          - "║                                                                ║"
+          - "║   ✅ STEP 1: step-ca Connectivity                              ║"
+          - "║   ✅ STEP 2: SSH Key Generation                                ║"
+          - "║   ✅ STEP 3: step CLI Availability                             ║"
+          - "║   ✅ STEP 4: Root Certificate Download                         ║"
+          - "║   ✅ STEP 5: Certificate Issuance                              ║"
+          - "║   ✅ STEP 6: Certificate Authentication                        ║"
+          - "║                                                                ║"
+          - "╠════════════════════════════════════════════════════════════════╣"
+          - "║                                                                ║"
+          - "║   🎯 DEPLOYMENT WORKFLOW VALIDATED!                            ║"
+          - "║                                                                ║"
+          - "║   ✅ Semaphore can reach step-ca                               ║"
+          - "║   ✅ Certificates can be issued                                ║"
+          - "║   ✅ Certificates work for SSH authentication                  ║"
+          - "║   ✅ Deployments to staging will work!                         ║"
+          - "║                                                                ║"
+          - "╠════════════════════════════════════════════════════════════════╣"
+          - "║                                                                ║"
+          - "║   📋 Next Steps:                                               ║"
+          - "║   1. Create deployment playbooks using this pattern           ║"
+          - "║   2. Use smallstep-ssh-cert role for certificate requests     ║"
+          - "║   3. Deploy with confidence! 🚀                                ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -1,0 +1,400 @@
+name: PR Quality Checks
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Pull Request Quality Checks for devops-stack
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# This workflow runs on every PR to production branch and validates:
+#   1. YAML syntax (GitHub Actions workflows, Docker Compose files)
+#   2. Ansible playbook syntax
+#   3. Shell script syntax
+#   4. Documentation completeness
+#   5. PR summary generation
+#
+# All checks must pass before PR can be merged.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+on:
+  pull_request:
+    branches:
+      - production
+    types: [opened, synchronize, reopened]
+
+# Limit to one concurrent PR check per PR
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  # ═══════════════════════════════════════════════════════════════
+  # JOB 1: Validate YAML Files
+  # ═══════════════════════════════════════════════════════════════
+  validate-yaml:
+    name: ✅ Validate YAML Files
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: 🔍 Find all YAML files
+        id: find-yaml
+        run: |
+          echo "Found YAML files:"
+          find . -type f \( -name "*.yml" -o -name "*.yaml" \) \
+            ! -path "./node_modules/*" \
+            ! -path "./.git/*" \
+            -print | tee yaml-files.txt
+          
+          if [ ! -s yaml-files.txt ]; then
+            echo "⚠️  No YAML files found"
+            echo "has_yaml=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_yaml=true" >> "$GITHUB_OUTPUT"
+          fi
+      
+      - name: ✅ Validate GitHub Actions workflows
+        if: steps.find-yaml.outputs.has_yaml == 'true'
+        run: |
+          echo "Validating GitHub Actions workflows..."
+          for file in .github/workflows/*.yml .github/workflows/*.yaml; do
+            if [ -f "$file" ]; then
+              echo "Checking: $file"
+              # Use actionlint for GitHub Actions workflow validation
+              docker run --rm -v "$(pwd):/repo" -w /repo \
+                rhysd/actionlint:latest -color "$file" || exit 1
+            fi
+          done
+          echo "✅ All GitHub Actions workflows are valid"
+      
+      - name: ✅ Validate Docker Compose files
+        if: steps.find-yaml.outputs.has_yaml == 'true'
+        run: |
+          echo "Validating Docker Compose files..."
+          # Only validate docker-compose files, not other configs like traefik-tls.yml
+          find docker -name "docker-compose*.yml" -o -name "docker-compose*.yaml" | while IFS= read -r file; do
+            echo "Checking: $file"
+            docker compose -f "$file" config > /dev/null || exit 1
+          done
+          echo "✅ All Docker Compose files are valid"
+      
+      - name: ✅ Validate Ansible inventory files
+        if: steps.find-yaml.outputs.has_yaml == 'true'
+        run: |
+          echo "Installing Ansible..."
+          pip install ansible-core
+          
+          echo "Validating Ansible inventory files..."
+          find inventory -name "*.yml" -o -name "*.yaml" | while IFS= read -r file; do
+            echo "Checking: $file"
+            ansible-inventory -i "$file" --list > /dev/null || exit 1
+          done
+          echo "✅ All Ansible inventory files are valid"
+
+  # ═══════════════════════════════════════════════════════════════
+  # JOB 2: Validate Ansible Playbooks
+  # ═══════════════════════════════════════════════════════════════
+  validate-ansible:
+    name: 🤖 Validate Ansible Playbooks
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: 📦 Install Ansible
+        run: |
+          pip install ansible-core ansible-lint
+          ansible --version
+      
+      - name: 🔍 Find all playbooks
+        id: find-playbooks
+        run: |
+          echo "Found Ansible playbooks:"
+          find playbooks -name "*.yml" -o -name "*.yaml" | tee playbook-files.txt
+          
+          if [ ! -s playbook-files.txt ]; then
+            echo "⚠️  No playbooks found"
+            echo "has_playbooks=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_playbooks=true" >> "$GITHUB_OUTPUT"
+          fi
+      
+      - name: ✅ Validate playbook syntax
+        if: steps.find-playbooks.outputs.has_playbooks == 'true'
+        run: |
+          echo "Validating Ansible playbook syntax..."
+          while IFS= read -r playbook; do
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Checking: $playbook"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            
+            # Syntax check
+            ansible-playbook --syntax-check "$playbook" || exit 1
+            
+            echo "✅ Syntax valid for $playbook"
+            echo ""
+          done < playbook-files.txt
+          
+          echo "✅ All playbooks passed syntax check"
+      
+      - name: 🔍 Lint playbooks (warnings only)
+        if: steps.find-playbooks.outputs.has_playbooks == 'true'
+        continue-on-error: true
+        run: |
+          echo "Running ansible-lint (warnings only)..."
+          ansible-lint playbooks/ || echo "⚠️  Linting warnings found (not blocking)"
+
+  # ═══════════════════════════════════════════════════════════════
+  # JOB 3: Validate Shell Scripts
+  # ═══════════════════════════════════════════════════════════════
+  validate-scripts:
+    name: 🐚 Validate Shell Scripts
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: 🔍 Find all shell scripts
+        id: find-scripts
+        run: |
+          echo "Found shell scripts:"
+          find . -type f -name "*.sh" \
+            ! -path "./node_modules/*" \
+            ! -path "./.git/*" \
+            -print | tee script-files.txt
+          
+          if [ ! -s script-files.txt ]; then
+            echo "⚠️  No shell scripts found"
+            echo "has_scripts=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_scripts=true" >> "$GITHUB_OUTPUT"
+          fi
+      
+      - name: ✅ Validate shell script syntax
+        if: steps.find-scripts.outputs.has_scripts == 'true'
+        run: |
+          echo "Validating shell script syntax..."
+          while IFS= read -r script; do
+            echo "Checking: $script"
+            bash -n "$script" || exit 1
+          done < script-files.txt
+          echo "✅ All shell scripts have valid syntax"
+      
+      - name: 🔍 Run ShellCheck (linting)
+        if: steps.find-scripts.outputs.has_scripts == 'true'
+        continue-on-error: true
+        run: |
+          echo "Installing ShellCheck..."
+          sudo apt-get update && sudo apt-get install -y shellcheck
+          
+          echo "Running ShellCheck (warnings only)..."
+          while IFS= read -r script; do
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Linting: $script"
+            shellcheck "$script" || echo "⚠️  Warnings found in $script"
+          done < script-files.txt
+
+  # ═══════════════════════════════════════════════════════════════
+  # JOB 4: Documentation Completeness Check
+  # ═══════════════════════════════════════════════════════════════
+  check-documentation:
+    name: 📚 Check Documentation
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+      
+      - name: ✅ Check required documentation files
+        run: |
+          echo "Checking for required documentation files..."
+          
+          REQUIRED_FILES=(
+            "README.md"
+            "docs/README.md"
+            ".github/SECRETS_SETUP.md"
+          )
+          
+          MISSING_FILES=()
+          
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "❌ Missing: $file"
+              MISSING_FILES+=("$file")
+            else
+              echo "✅ Found: $file"
+            fi
+          done
+          
+          if [ ${#MISSING_FILES[@]} -gt 0 ]; then
+            echo ""
+            echo "❌ ERROR: Required documentation files are missing:"
+            printf '  - %s\n' "${MISSING_FILES[@]}"
+            exit 1
+          fi
+          
+          echo "✅ All required documentation files exist"
+      
+      - name: ✅ Check playbook documentation
+        run: |
+          echo "Checking playbook documentation headers..."
+          
+          find playbooks -name "*.yml" | while read -r playbook; do
+            if ! grep -q "^# ═══" "$playbook"; then
+              echo "⚠️  Missing documentation header in: $playbook"
+            fi
+          done
+          
+          echo "✅ Playbook documentation check completed"
+
+  # ═══════════════════════════════════════════════════════════════
+  # JOB 6: Generate PR Summary
+  # ═══════════════════════════════════════════════════════════════
+  pr-summary:
+    name: 📊 Generate PR Summary
+    runs-on: ubuntu-latest
+    needs: [validate-yaml, validate-ansible, validate-scripts, check-documentation]
+    if: always()
+    
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: 📊 Analyze changes
+        id: analyze
+        run: |
+          echo "Analyzing PR changes..."
+          
+          # Count changed files by type
+          WORKFLOWS_CHANGED=$(git diff --name-only origin/production...HEAD | grep -c "^.github/workflows/" || true)
+          DOCKER_CHANGED=$(git diff --name-only origin/production...HEAD | grep -c "^docker/" || true)
+          PLAYBOOKS_CHANGED=$(git diff --name-only origin/production...HEAD | grep -c "^playbooks/" || true)
+          DOCS_CHANGED=$(git diff --name-only origin/production...HEAD | grep -c "\.md$" || true)
+          SCRIPTS_CHANGED=$(git diff --name-only origin/production...HEAD | grep -c "\.sh$" || true)
+          
+          {
+            echo "workflows_changed=$WORKFLOWS_CHANGED"
+            echo "docker_changed=$DOCKER_CHANGED"
+            echo "playbooks_changed=$PLAYBOOKS_CHANGED"
+            echo "docs_changed=$DOCS_CHANGED"
+            echo "scripts_changed=$SCRIPTS_CHANGED"
+          } >> "$GITHUB_OUTPUT"
+      
+      - name: 📝 Post PR summary comment
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const workflowsChanged = ${{ steps.analyze.outputs.workflows_changed }};
+            const dockerChanged = ${{ steps.analyze.outputs.docker_changed }};
+            const playbooksChanged = ${{ steps.analyze.outputs.playbooks_changed }};
+            const docsChanged = ${{ steps.analyze.outputs.docs_changed }};
+            const scriptsChanged = ${{ steps.analyze.outputs.scripts_changed }};
+            
+            const yamlStatus = '${{ needs.validate-yaml.result }}';
+            const ansibleStatus = '${{ needs.validate-ansible.result }}';
+            const scriptsStatus = '${{ needs.validate-scripts.result }}';
+            const docsStatus = '${{ needs.check-documentation.result }}';
+            
+            const statusIcon = (status) => {
+              if (status === 'success') return '✅';
+              if (status === 'failure') return '❌';
+              if (status === 'skipped') return '⏭️';
+              return '⚠️';
+            };
+            
+            const allPassed = [yamlStatus, ansibleStatus, scriptsStatus, docsStatus].every(s => s === 'success' || s === 'skipped');
+            
+            const body = `## 🤖 PR Quality Check Summary
+            
+            ${allPassed ? '### ✅ All Checks Passed!' : '### ⚠️ Some Checks Failed'}
+            
+            | Check | Status |
+            |-------|--------|
+            | YAML Validation | ${statusIcon(yamlStatus)} ${yamlStatus} |
+            | Ansible Playbooks | ${statusIcon(ansibleStatus)} ${ansibleStatus} |
+            | Shell Scripts | ${statusIcon(scriptsStatus)} ${scriptsStatus} |
+            | Documentation | ${statusIcon(docsStatus)} ${docsStatus} |
+            
+            ### 📊 Changes Summary
+            
+            | Type | Files Changed |
+            |------|---------------|
+            | GitHub Actions Workflows | ${workflowsChanged} |
+            | Docker Compose | ${dockerChanged} |
+            | Ansible Playbooks | ${playbooksChanged} |
+            | Documentation (Markdown) | ${docsChanged} |
+            | Shell Scripts | ${scriptsChanged} |
+            
+            ### 🎯 Impact Assessment
+            
+            ${workflowsChanged > 0 ? '⚠️ **GitHub Actions workflows modified** - Review automation changes carefully' : ''}
+            ${dockerChanged > 0 ? '⚠️ **Docker Compose modified** - Services may restart on deployment' : ''}
+            ${playbooksChanged > 0 ? '⚠️ **Ansible playbooks modified** - Server provisioning affected' : ''}
+            ${scriptsChanged > 0 ? '⚠️ **Shell scripts modified** - Automation scripts changed' : ''}
+            
+            ${allPassed ? '✅ This PR is ready for review!' : '❌ Please fix the failing checks before requesting review.'}
+            
+            ---
+            *Generated by PR Quality Checks workflow*`;
+            
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: body
+            });
+
+  # ═══════════════════════════════════════════════════════════════
+  # FINAL: All Checks Status
+  # ═══════════════════════════════════════════════════════════════
+  all-checks:
+    name: ✅ All Checks Complete
+    runs-on: ubuntu-latest
+    needs: [validate-yaml, validate-ansible, validate-scripts, check-documentation]
+    if: always()
+    
+    steps:
+      - name: ✅ Verify all checks passed
+        run: |
+          YAML_STATUS="${{ needs.validate-yaml.result }}"
+          ANSIBLE_STATUS="${{ needs.validate-ansible.result }}"
+          SCRIPTS_STATUS="${{ needs.validate-scripts.result }}"
+          DOCS_STATUS="${{ needs.check-documentation.result }}"
+          
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "📊 PR QUALITY CHECKS SUMMARY"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo ""
+          echo "YAML Validation:     $YAML_STATUS"
+          echo "Ansible Playbooks:   $ANSIBLE_STATUS"
+          echo "Shell Scripts:       $SCRIPTS_STATUS"
+          echo "Documentation:       $DOCS_STATUS"
+          echo ""
+          
+          if [[ "$YAML_STATUS" != "success" ]] || \
+             [[ "$ANSIBLE_STATUS" != "success" ]] || \
+             [[ "$SCRIPTS_STATUS" != "success" ]] || \
+             [[ "$DOCS_STATUS" != "success" ]]; then
+            echo "❌ Some checks failed!"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            exit 1
+          fi
+          
+          echo "✅ All checks passed!"
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

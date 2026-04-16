@@ -1,0 +1,38 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# DevOps Stack - .gitignore
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ── Secrets & Environment Files ──────────────────────────────────────────
+# NEVER commit real secrets
+.github/SECRETS_CURRENT_VALUES.md
+docker/devops-server/.env
+docker/devops-server/.env.*
+!docker/devops-server/.env.example
+
+# ── Ansible ──────────────────────────────────────────────────────────────
+*.retry
+ansible.log
+
+# ── OS Files ─────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# ── Editor / IDE ─────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.code-workspace
+
+# ── Python (MkDocs) ──────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+.venv/
+venv/
+site/
+
+# ── Temporary Files ──────────────────────────────────────────────────────
+*.tmp
+*.bak
+*.log

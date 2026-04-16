@@ -1,0 +1,300 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# DevOps Stack - Production Docker Compose Configuration
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 🎯 SOURCE OF TRUTH for DevOps Server deployment
+#
+# Location: devops-stack/docker/devops-server/docker-compose.prod.yml
+#
+# Services:
+#   - Traefik (reverse proxy - VPN-only access)
+#   - Infisical (secrets management: Postgres + Redis + Web UI)
+#   - Semaphore UI (Ansible automation)
+#   - Portainer (Docker management)
+#   - Smallstep CA (SSH Certificate Authority)
+#
+# Deployment:
+#   This file is copied to /opt/devops-stack/docker-compose.yml by:
+#   ansible-playbook devops-stack/playbooks/local/deploy-devops-stack.yml
+#
+# Environment Variables:
+#   All secrets are loaded from /opt/devops-stack/.env on the server
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+services:
+  # ═══════════════════════════════════════════════════════════════════════
+  # TRAEFIK (Reverse Proxy - VPN-Only Access)
+  # ═══════════════════════════════════════════════════════════════════════
+  traefik:
+    image: traefik:latest
+    container_name: traefik
+    restart: unless-stopped
+    command:
+      - "--api.insecure=true"
+      - "--api.dashboard=true"
+      - "--ping=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=devops-stack_traefik-public"
+      - "--providers.file.filename=/etc/traefik/traefik-tls.yml"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+    ports:
+      - "80:80"         # HTTP  - Listen on all interfaces (VPN-only via firewall)
+      - "443:443"       # HTTPS - Listen on all interfaces (VPN-only via firewall)
+      - "8080:8080"     # Dashboard - Listen on all interfaces
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /opt/devops-stack/certs:/etc/traefik/certs:ro
+      - ./traefik-tls.yml:/etc/traefik/traefik-tls.yml:ro
+    networks:
+      - traefik-public
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # INFISICAL - POSTGRES DATABASE
+  # ═══════════════════════════════════════════════════════════════════════
+  infisical-postgres:
+    image: postgres:15-alpine
+    container_name: infisical-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: infisical
+      POSTGRES_USER: infisical
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - /opt/devops-stack/data/postgres:/var/lib/postgresql/data
+    networks:
+      - infisical-backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U infisical"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # INFISICAL - REDIS CACHE
+  # ═══════════════════════════════════════════════════════════════════════
+  infisical-redis:
+    image: redis:7-alpine
+    container_name: infisical-redis
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - /opt/devops-stack/data/redis:/data
+    networks:
+      - infisical-backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # INFISICAL - WEB APPLICATION
+  # ═══════════════════════════════════════════════════════════════════════
+  infisical:
+    image: infisical/infisical:latest
+    container_name: infisical
+    restart: unless-stopped
+    environment:
+      # Core Configuration
+      ENCRYPTION_KEY: ${INFISICAL_ENCRYPTION_KEY}
+      AUTH_SECRET: ${INFISICAL_ENCRYPTION_KEY}
+      DB_CONNECTION_URI: postgresql://infisical:${POSTGRES_PASSWORD}@infisical-postgres:5432/infisical
+      REDIS_URL: redis://:${REDIS_PASSWORD}@infisical-redis:6379
+      SITE_URL: https://devops-infisical.example.com
+      TELEMETRY_ENABLED: "false"
+      
+      # SMTP Configuration (Optional - for email features: MFA, invites, alerts)
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_ADDRESS: ${SMTP_FROM_ADDRESS:-devops@example.com}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-Infisical}
+      SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-true}
+    labels:
+      - "traefik.enable=true"
+      # HTTP Router
+      - "traefik.http.routers.infisical-web.rule=Host(`devops-infisical.example.com`)"
+      - "traefik.http.routers.infisical-web.entrypoints=web"
+      # HTTPS Router
+      - "traefik.http.routers.infisical-websecure.rule=Host(`devops-infisical.example.com`)"
+      - "traefik.http.routers.infisical-websecure.entrypoints=websecure"
+      - "traefik.http.routers.infisical-websecure.tls=true"
+      # Service
+      - "traefik.http.services.infisical.loadbalancer.server.port=8080"
+    networks:
+      - traefik-public
+      - infisical-backend
+    depends_on:
+      infisical-postgres:
+        condition: service_healthy
+      infisical-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # SEMAPHORE - POSTGRESQL DATABASE
+  # ═══════════════════════════════════════════════════════════════════════
+  semaphore-postgres:
+    image: postgres:15-alpine
+    container_name: semaphore-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: semaphore
+      POSTGRES_PASSWORD: ${SEMAPHORE_DB_PASSWORD}
+      POSTGRES_DB: semaphore
+    volumes:
+      - /opt/devops-stack/data/semaphore-postgres:/var/lib/postgresql/data
+    networks:
+      - traefik-public
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U semaphore"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # SEMAPHORE UI (Ansible Automation)
+  # ═══════════════════════════════════════════════════════════════════════
+  semaphore:
+    image: semaphoreui/semaphore:latest
+    container_name: semaphore
+    restart: unless-stopped
+    user: "1001:1001"
+    environment:
+      SEMAPHORE_DB_DIALECT: postgres
+      SEMAPHORE_DB_HOST: semaphore-postgres
+      SEMAPHORE_DB_PORT: 5432
+      SEMAPHORE_DB_USER: semaphore
+      SEMAPHORE_DB_PASS: ${SEMAPHORE_DB_PASSWORD}
+      SEMAPHORE_DB_NAME: semaphore
+      SEMAPHORE_ADMIN: admin
+      SEMAPHORE_ADMIN_NAME: Admin
+      SEMAPHORE_ADMIN_EMAIL: ${SEMAPHORE_ADMIN_EMAIL}
+      SEMAPHORE_ADMIN_PASSWORD: ${SEMAPHORE_ADMIN_PASSWORD}
+      SEMAPHORE_ACCESS_KEY_ENCRYPTION: ${INFISICAL_ENCRYPTION_KEY}
+      SEMAPHORE_WEB_ROOT: https://devops-semaphore.example.com
+      # Infisical Machine Identity for playbooks to access secrets
+      INFISICAL_API_URL: ${INFISICAL_API_URL:-https://devops-infisical.example.com}
+      INFISICAL_CLIENT_ID: ${INFISICAL_CLIENT_ID}
+      INFISICAL_CLIENT_SECRET: ${INFISICAL_CLIENT_SECRET}
+      INFISICAL_ORG_ID: ${INFISICAL_ORG_ID}
+    labels:
+      - "traefik.enable=true"
+      # HTTP Router
+      - "traefik.http.routers.semaphore-web.rule=Host(`devops-semaphore.example.com`)"
+      - "traefik.http.routers.semaphore-web.entrypoints=web"
+      # HTTPS Router
+      - "traefik.http.routers.semaphore-websecure.rule=Host(`devops-semaphore.example.com`)"
+      - "traefik.http.routers.semaphore-websecure.entrypoints=websecure"
+      - "traefik.http.routers.semaphore-websecure.tls=true"
+      # Service
+      - "traefik.http.services.semaphore.loadbalancer.server.port=3000"
+    volumes:
+      - /opt/devops-stack/data/semaphore:/var/lib/semaphore
+      - /opt/infrastructure:/workspace:ro
+      - /usr/bin/infisical:/usr/bin/infisical:ro  # Infisical CLI from host (apt install path)
+      - /usr/local/bin/step:/usr/local/bin/step:ro  # Smallstep CLI from host (for SSH certificates)
+      - /opt/devops-stack/data/step-ca:/opt/devops-stack/data/step-ca:ro  # step-ca data (read-only for SSH CA keys)
+    networks:
+      - traefik-public
+    depends_on:
+      semaphore-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000/api/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # PORTAINER (Docker Management UI)
+  # ═══════════════════════════════════════════════════════════════════════
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: unless-stopped
+    command: -H unix:///var/run/docker.sock --http-enabled --trusted-origins=devops-portainer.example.com
+    labels:
+      - "traefik.enable=true"
+      # HTTP Router
+      - "traefik.http.routers.portainer-web.rule=Host(`devops-portainer.example.com`)"
+      - "traefik.http.routers.portainer-web.entrypoints=web"
+      # HTTPS Router
+      - "traefik.http.routers.portainer-websecure.rule=Host(`devops-portainer.example.com`)"
+      - "traefik.http.routers.portainer-websecure.entrypoints=websecure"
+      - "traefik.http.routers.portainer-websecure.tls=true"
+      # Service
+      - "traefik.http.services.portainer.loadbalancer.server.port=9000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /opt/devops-stack/data/portainer:/data
+    networks:
+      - traefik-public
+    # Note: No healthcheck - portainer container is minimal (no wget/curl)
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # SMALLSTEP CA (SSH Certificate Authority)
+  # ═══════════════════════════════════════════════════════════════════════
+  step-ca:
+    image: smallstep/step-ca:0.27.4
+    container_name: step-ca
+    restart: unless-stopped
+    user: "1001:1001"
+    environment:
+      DOCKER_STEPCA_INIT_NAME: DevOps-SSH-CA
+      DOCKER_STEPCA_INIT_DNS_NAMES: step-ca.example.com,step-ca,localhost
+      DOCKER_STEPCA_INIT_REMOTE_MANAGEMENT: "true"
+      DOCKER_STEPCA_INIT_SSH: "true"
+      DOCKER_STEPCA_INIT_ADMIN_SUBJECT: admin@example.com
+    volumes:
+      - /opt/devops-stack/data/step-ca:/home/step
+    networks:
+      - traefik-public
+    labels:
+      - "traefik.enable=true"
+      # HTTP Router
+      - "traefik.http.routers.step-ca-web.rule=Host(`step-ca.example.com`)"
+      - "traefik.http.routers.step-ca-web.entrypoints=web"
+      # HTTPS Router
+      - "traefik.http.routers.step-ca-websecure.rule=Host(`step-ca.example.com`)"
+      - "traefik.http.routers.step-ca-websecure.entrypoints=websecure"
+      - "traefik.http.routers.step-ca-websecure.tls=true"
+      # Service
+      - "traefik.http.services.step-ca.loadbalancer.server.port=9000"
+    healthcheck:
+      test: ["CMD", "step", "ca", "health", "--ca-url=https://localhost:9000", "--root=/home/step/certs/root_ca.crt"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+# ═══════════════════════════════════════════════════════════════════════════
+# NETWORKS
+# ═══════════════════════════════════════════════════════════════════════════
+networks:
+  # Public network (Traefik + exposed services)
+  traefik-public:
+    driver: bridge
+  
+  # Internal network (Infisical backend only)
+  infisical-backend:
+    driver: bridge
+    internal: true

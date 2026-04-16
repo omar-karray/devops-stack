@@ -1,0 +1,122 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Install Optional CLI Tools on Staging Server
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Install Infisical CLI on staging servers
+#          OPTIONAL - only needed if apps fetch secrets at runtime
+#
+# What this installs:
+#   1. Infisical CLI - For runtime secret fetching (optional)
+#
+# When to use this:
+#   - Apps need to fetch secrets at runtime (not via Ansible injection)
+#   - You want infisical available for debugging on staging
+#   - NOT required for normal deployments (Semaphore handles CLI operations)
+#
+# Usage from Semaphore:
+#   - Template: install-staging-cli-tools
+#   - Inventory: inventory/staging-servers.yml
+#   - Playbook: playbooks/semaphore-devops/management/install-staging-cli-tools.yml
+#
+# Run locally:
+#   ansible-playbook -i inventory/staging-servers.yml \
+#     playbooks/semaphore-devops/management/install-staging-cli-tools.yml
+#
+# Note: The main provision-staging-server.yml does NOT install these CLIs.
+#       Run this playbook separately if you need them on staging.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔧 Install Optional CLI Tools on Staging"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    infisical_url: "https://devops-infisical.example.com"
+
+  tasks:
+    - name: Display installation header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔧 INSTALL OPTIONAL CLI TOOLS
+          ═══════════════════════════════════════════════════════════════
+          Server: {{ inventory_hostname }}
+          Date: {{ ansible_date_time.iso8601 }}
+          
+          Installing:
+            • Infisical CLI (secret management)
+          
+          Note: This is OPTIONAL for staging servers.
+                Semaphore DevOps handles CLI operations during deployment.
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # INFISICAL CLI INSTALLATION
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "🔐 INFISICAL CLI INSTALLATION"
+
+    - name: "🔐 Check if Infisical CLI is installed"
+      command: which infisical
+      register: infisical_check
+      changed_when: false
+      failed_when: false
+
+    - name: "🔐 Add Infisical official repository (April 2025+)"
+      shell: |
+        curl -1sLf 'https://artifacts-cli.infisical.com/setup.deb.sh' | bash
+      args:
+        executable: /bin/bash
+      when: infisical_check.rc != 0
+      register: infisical_repo_setup
+
+    - name: "🔐 Display repository setup output"
+      debug:
+        msg: "{{ infisical_repo_setup.stdout_lines | default([]) }}"
+      when: infisical_check.rc != 0 and infisical_repo_setup is defined
+
+    - name: "🔐 Install Infisical CLI"
+      apt:
+        name: infisical
+        state: present
+        update_cache: yes
+      when: infisical_check.rc != 0
+
+    - name: "🔐 Verify Infisical CLI"
+      command: infisical --version
+      register: infisical_version
+      changed_when: false
+
+    - name: "🔐 Display Infisical CLI version"
+      debug:
+        msg: "✅ Infisical CLI: {{ infisical_version.stdout }}"
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════════════════
+    - name: Display final summary
+      debug:
+        msg: |
+
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ✅ OPTIONAL CLI TOOLS INSTALLED                              ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📍 Server: {{ inventory_hostname | default('staging') }}
+          ║                                                                ║
+          ║   🔐 Infisical CLI: {{ infisical_version.stdout }}
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📋 Usage Examples:                                           ║
+          ║                                                                ║
+          ║   infisical login                                              ║
+          ║   infisical export --env=staging                               ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝

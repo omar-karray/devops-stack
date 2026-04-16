@@ -1,0 +1,414 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════
+# Setup Let's Encrypt SSL Certificates for DevOps Services (DNS-01 Challenge)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Generate trusted Let's Encrypt certificates for VPN-only DevOps services
+#
+# How it works:
+#   1. Uses Let's Encrypt DNS-01 challenge (no HTTP access needed!)
+#   2. Validates via Cloudflare DNS TXT records
+#   3. Generates wildcard OR individual domain certificates
+#   4. Deploys to Traefik
+#   5. Auto-renewal every 60 days (90-day validity)
+#
+# Requirements:
+#   - CLOUDFLARE_API_TOKEN (DNS edit permissions)
+#   - CLOUDFLARE_ZONE_ID (your domain's zone)
+#   - Services are VPN-only (DNS-01 works without public access!)
+#
+# Usage:
+#   # Generate certificates
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/setup-letsencrypt-certificates.yml \
+#     -e "cloudflare_api_token=YOUR_TOKEN" \
+#     -e "cloudflare_zone_id=YOUR_ZONE_ID"
+#
+#   # Force renewal
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/setup-letsencrypt-certificates.yml \
+#     -e "cloudflare_api_token=YOUR_TOKEN" \
+#     -e "cloudflare_zone_id=YOUR_ZONE_ID" \
+#     -e "force_renewal=true"
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Setup Let's Encrypt SSL Certificates (DNS-01)"
+  hosts: devops
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Cloudflare credentials (pass via -e or environment)
+    cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+    cloudflare_zone_id: "{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}"
+    
+    # Certificate configuration
+    cert_email: "admin@example.com"
+    cert_dir: "/opt/devops-stack/certs"
+    
+    # DevOps domains
+    devops_domains:
+      - "devops-infisical.example.com"
+      - "devops-semaphore.example.com"
+      - "devops-portainer.example.com"
+      - "step-ca.example.com"
+    
+    # Renewal settings
+    force_renewal: false
+    renewal_threshold_days: 30  # Renew if less than 30 days remaining
+
+  tasks:
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 1: Validation & Prerequisites
+    # ═══════════════════════════════════════════════════════════════
+    - name: "ℹ️ Certificate Setup Overview"
+      debug:
+        msg:
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   🔐 LET'S ENCRYPT SSL CERTIFICATES (DNS-01 CHALLENGE)        ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Configuration:"
+          - "  • Challenge Type: DNS-01 (works for VPN-only!)"
+          - "  • DNS Provider: Cloudflare"
+          - "  • Domains: {{ devops_domains | join(', ') }}"
+          - "  • Email: {{ cert_email }}"
+          - "  • Certificate Dir: {{ cert_dir }}"
+          - ""
+          - "🔍 How DNS-01 Works:"
+          - "  1. Let's Encrypt requests DNS TXT record proof"
+          - "  2. Certbot creates TXT record via Cloudflare API"
+          - "  3. Let's Encrypt validates DNS (no HTTP needed!)"
+          - "  4. Certificate issued (trusted by all browsers)"
+          - ""
+          - "✅ This works perfectly for VPN-only services!"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    - name: "✅ Validate prerequisites"
+      assert:
+        that:
+          - cloudflare_api_token | length > 0
+          - cloudflare_zone_id | length > 0
+        fail_msg: |
+          ❌ Missing required environment variables!
+          
+          Please set:
+            export CLOUDFLARE_API_TOKEN="your_token"
+            export CLOUDFLARE_ZONE_ID="your_zone_id"
+          
+          Or pass via -e:
+            -e "cloudflare_api_token=YOUR_TOKEN"
+            -e "cloudflare_zone_id=YOUR_ZONE_ID"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 2: Install Certbot & Cloudflare Plugin
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📦 Update apt cache"
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: "📦 Install certbot and cloudflare plugin"
+      apt:
+        name:
+          - certbot
+          - python3-certbot-dns-cloudflare
+        state: present
+
+    - name: "✅ Certbot installed"
+      debug:
+        msg: "✅ Certbot and Cloudflare DNS plugin installed"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 3: Configure Cloudflare Credentials
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔑 Create Cloudflare credentials directory"
+      file:
+        path: "/root/.secrets"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: "🔑 Create Cloudflare credentials file"
+      copy:
+        content: |
+          # Cloudflare API Token for Let's Encrypt DNS-01 Challenge
+          dns_cloudflare_api_token = {{ cloudflare_api_token }}
+        dest: "/root/.secrets/cloudflare.ini"
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: "✅ Cloudflare credentials configured"
+      debug:
+        msg: "✅ Cloudflare API credentials stored securely"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 4: Check Existing Certificates
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Check for existing certificates"
+      stat:
+        path: "/etc/letsencrypt/live/{{ devops_domains[0] }}/fullchain.pem"
+      register: existing_cert
+
+    - name: "🔍 Get certificate expiry (if exists)"
+      shell: |
+        openssl x509 -in "/etc/letsencrypt/live/{{ devops_domains[0] }}/fullchain.pem" -noout -enddate | cut -d= -f2
+      register: cert_expiry_raw
+      changed_when: false
+      when: existing_cert.stat.exists
+      failed_when: false
+
+    - name: "⚙️ Calculate days remaining"
+      set_fact:
+        days_remaining: "{{ ((cert_expiry_raw.stdout | to_datetime('%b %d %H:%M:%S %Y %Z')) - (ansible_date_time.iso8601_micro | to_datetime('%Y-%m-%dT%H:%M:%S.%f'))).days }}"
+      when: existing_cert.stat.exists and cert_expiry_raw.rc == 0
+
+    - name: "📊 Certificate Status"
+      debug:
+        msg: |
+          {% if existing_cert.stat.exists %}
+          📜 Existing Certificate Found:
+            • Primary Domain: {{ devops_domains[0] }}
+            • Expires: {{ cert_expiry_raw.stdout }}
+            • Days Remaining: {{ days_remaining }}
+            • Renewal Threshold: {{ renewal_threshold_days }} days
+            • Force Renewal: {{ force_renewal }}
+          
+          {% if force_renewal %}
+          🔄 Force renewal requested - will renew regardless of expiry
+          {% elif days_remaining | int < renewal_threshold_days | int %}
+          ⚠️ Certificate expiring soon - renewal needed
+          {% else %}
+          ✅ Certificate is still valid - will skip renewal
+          {% endif %}
+          {% else %}
+          ℹ️ No existing certificate found - will generate new one
+          {% endif %}
+
+    - name: "🤔 Determine if renewal is needed"
+      set_fact:
+        needs_renewal: "{{ force_renewal | bool or not existing_cert.stat.exists or (days_remaining | int < renewal_threshold_days | int) }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 5: Generate/Renew Certificate (DNS-01 Challenge)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔐 Generate Let's Encrypt certificate (DNS-01)"
+      shell: |
+        certbot certonly \
+          --dns-cloudflare \
+          --dns-cloudflare-credentials /root/.secrets/cloudflare.ini \
+          --dns-cloudflare-propagation-seconds 60 \
+          {% for domain in devops_domains %}
+          -d "{{ domain }}" \
+          {% endfor %}
+          --agree-tos \
+          --email "{{ cert_email }}" \
+          --non-interactive \
+          --force-renewal
+      register: certbot_result
+      when: needs_renewal
+      changed_when: "'Successfully received certificate' in certbot_result.stdout"
+
+    - name: "✅ Certificate generation result"
+      debug:
+        msg: |
+          {% if needs_renewal %}
+          {% if certbot_result.rc == 0 %}
+          ✅ Certificate generated/renewed successfully!
+          
+          Details:
+          {{ certbot_result.stdout }}
+          {% else %}
+          ❌ Certificate generation failed!
+          
+          Error:
+          {{ certbot_result.stderr }}
+          {% endif %}
+          {% else %}
+          ℹ️ Certificate renewal skipped (still valid for {{ days_remaining }} days)
+          {% endif %}
+      when: needs_renewal or not needs_renewal
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 6: Deploy Certificates to Traefik
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📁 Create Traefik certificate directory"
+      file:
+        path: "{{ cert_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: "📋 Copy Let's Encrypt certificate to Traefik"
+      copy:
+        src: "/etc/letsencrypt/live/{{ devops_domains[0] }}/fullchain.pem"
+        dest: "{{ cert_dir }}/devops.crt"
+        owner: root
+        group: root
+        mode: '0644'
+        remote_src: yes
+
+    - name: "🔑 Copy Let's Encrypt private key to Traefik"
+      copy:
+        src: "/etc/letsencrypt/live/{{ devops_domains[0] }}/privkey.pem"
+        dest: "{{ cert_dir }}/devops.key"
+        owner: root
+        group: root
+        mode: '0600'
+        remote_src: yes
+
+    - name: "✅ Certificates deployed"
+      debug:
+        msg: |
+          ✅ Certificates copied to Traefik directory:
+            • Certificate: {{ cert_dir }}/devops.crt
+            • Private Key: {{ cert_dir }}/devops.key
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 7: Verify Certificate Details
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Verify certificate details"
+      shell: |
+        openssl x509 -in "{{ cert_dir }}/devops.crt" -noout -subject -issuer -dates -ext subjectAltName
+      register: cert_details
+      changed_when: false
+
+    - name: "📊 Certificate details"
+      debug:
+        msg:
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "🔐 LET'S ENCRYPT CERTIFICATE DETAILS"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "{{ cert_details.stdout }}"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 8: Restart Traefik to Apply Certificates
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔄 Restart Traefik to use new certificate"
+      shell: |
+        cd /opt/devops-stack && docker compose restart traefik
+      when: needs_renewal
+      register: traefik_restart
+
+    - name: "⏳ Wait for Traefik to start"
+      pause:
+        seconds: 10
+      when: needs_renewal
+
+    - name: "🏥 Check Traefik health"
+      shell: |
+        docker exec traefik traefik healthcheck --ping
+      register: traefik_health
+      changed_when: false
+      failed_when: traefik_health.rc != 0
+
+    - name: "✅ Traefik restarted"
+      debug:
+        msg: "✅ Traefik restarted and healthy"
+      when: needs_renewal
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 9: Setup Auto-Renewal Cron Job
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔄 Create renewal script"
+      copy:
+        content: |
+          #!/bin/bash
+          # Let's Encrypt Certificate Auto-Renewal Script
+          # Runs via cron every week to check/renew certificates
+          
+          set -e
+          
+          echo "🔄 Checking Let's Encrypt certificate renewal..."
+          
+          # Attempt renewal (only renews if <30 days remaining)
+          certbot renew \
+            --dns-cloudflare \
+            --dns-cloudflare-credentials /root/.secrets/cloudflare.ini \
+            --dns-cloudflare-propagation-seconds 60 \
+            --quiet
+          
+          # Copy to Traefik directory
+          if [ -f "/etc/letsencrypt/live/{{ devops_domains[0] }}/fullchain.pem" ]; then
+            cp "/etc/letsencrypt/live/{{ devops_domains[0] }}/fullchain.pem" "{{ cert_dir }}/devops.crt"
+            cp "/etc/letsencrypt/live/{{ devops_domains[0] }}/privkey.pem" "{{ cert_dir }}/devops.key"
+            chmod 644 "{{ cert_dir }}/devops.crt"
+            chmod 600 "{{ cert_dir }}/devops.key"
+            
+            # Restart Traefik
+            cd /opt/devops-stack && docker compose restart traefik
+            
+            echo "✅ Certificates renewed and Traefik restarted"
+          else
+            echo "ℹ️ No renewal needed (certificate still valid)"
+          fi
+        dest: "/usr/local/bin/renew-devops-certs.sh"
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: "⏰ Setup weekly renewal cron job"
+      cron:
+        name: "Let's Encrypt DevOps Certificate Renewal"
+        minute: "0"
+        hour: "3"
+        weekday: "1"  # Every Monday at 3 AM
+        job: "/usr/local/bin/renew-devops-certs.sh >> /var/log/letsencrypt-renewal.log 2>&1"
+        user: root
+
+    - name: "✅ Auto-renewal configured"
+      debug:
+        msg: |
+          ✅ Auto-renewal cron job configured:
+            • Schedule: Every Monday at 3:00 AM
+            • Script: /usr/local/bin/renew-devops-certs.sh
+            • Log: /var/log/letsencrypt-renewal.log
+            • Action: Checks renewal, copies to Traefik, restarts services
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 FINAL SUMMARY"
+      debug:
+        msg:
+          - ""
+          - "╔════════════════════════════════════════════════════════════════╗"
+          - "║                                                                ║"
+          - "║   🎉🎉🎉  LET'S ENCRYPT CERTIFICATES CONFIGURED!  🎉🎉🎉      ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "✅ Trusted Let's Encrypt certificates installed"
+          - "✅ DNS-01 challenge (works for VPN-only!)"
+          - "✅ Traefik configured to use certificates"
+          - "✅ Auto-renewal configured (weekly checks)"
+          - ""
+          - "🌐 Access DevOps services via HTTPS:"
+          - "  • https://devops-infisical.example.com"
+          - "  • https://devops-semaphore.example.com"
+          - "  • https://devops-portainer.example.com"
+          - "  • https://step-ca.example.com"
+          - ""
+          - "✨ NO browser warnings - fully trusted certificates!"
+          - ""
+          - "📋 Certificate Details:"
+          - "  • Issuer: Let's Encrypt"
+          - "  • Validity: 90 days (auto-renews at 60 days)"
+          - "  • Challenge: DNS-01 (Cloudflare)"
+          - "  • Domains: {{ devops_domains | length }} domains"
+          - ""
+          - "🔄 Auto-Renewal:"
+          - "  • Checks: Every Monday at 3:00 AM"
+          - "  • Renews: If <30 days remaining"
+          - "  • Log: /var/log/letsencrypt-renewal.log"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

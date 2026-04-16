@@ -1,0 +1,177 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════
+# Automated Let's Encrypt Certificate Renewal for DevOps Services
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Automatically check and renew Let's Encrypt certificates
+#             for DevOps services if they are nearing expiry.
+#
+# 🚀 Trigger:
+#   - Scheduled: 1st of every month at 00:00 UTC
+#   - Manual: workflow_dispatch with optional 'force_renewal' input
+#
+# 🔔 Notifications: Discord on success, skip, or failure.
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: Renew Let's Encrypt Certificates
+
+on:
+  schedule:
+    - cron: '0 0 1 * *' # Run at 00:00 UTC on the 1st of every month
+  workflow_dispatch:
+    inputs:
+      force_renewal:
+        description: 'Force certificate renewal regardless of expiry?'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  renew-letsencrypt-certs:
+    name: 🔐 Renew Let's Encrypt SSL Certificates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      DEVOPS_SERVER_IP: ${{ secrets.DEVOPS_SERVER_IP }}
+      DEVOPS_SERVER_USER: ${{ secrets.DEVOPS_SERVER_USER }}
+      DEVOPS_SERVER_SSH_KEY: ${{ secrets.DEVOPS_SERVER_SSH_KEY }}
+      VPN_SETUP_KEY: ${{ secrets.VPN_SETUP_KEY }}
+      VPN_MANAGEMENT_URL: ${{ secrets.VPN_MANAGEMENT_URL }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+
+    steps:
+      - name: 📥 Checkout repository
+        uses: actions/checkout@v4
+
+      - name: 🐍 Setup Python for Ansible
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 📦 Install Ansible
+        run: |
+          pip install ansible
+          ansible --version
+
+      - name: 🔑 Setup SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ env.DEVOPS_SERVER_SSH_KEY }}
+
+      # TODO: Configure your VPN connection action here
+      # Example using WireGuard:
+      - name: 🌐 Connect to WireGuard VPN
+        run: |
+          echo "${{ env.VPN_SETUP_KEY }}" | sudo tee /etc/wireguard/wg0.conf > /dev/null
+          sudo wg-quick up wg0
+          echo "✅ WireGuard VPN connected"
+
+      - name: ⏳ Wait for WireGuard VPN routes to propagate
+        run: |
+          echo "Waiting 10 seconds for WireGuard VPN routes to stabilize..."
+          sleep 10
+          echo "Testing connectivity to DevOps server..."
+          for i in $(seq 1 5); do
+            if ping -c 1 -W 2 "${{ env.DEVOPS_SERVER_IP }}"; then
+              echo "✅ DevOps server reachable via WireGuard (attempt $i)"
+              break
+            else
+              echo "❌ DevOps server not yet reachable (attempt $i), retrying..."
+              sleep 5
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "❌ Failed to reach DevOps server after multiple attempts."
+              exit 1
+            fi
+          done
+
+      - name: 📝 Add DevOps server to known_hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H "${{ env.DEVOPS_SERVER_IP }}" >> ~/.ssh/known_hosts
+          echo "✅ SSH configured for DevOps server (via WireGuard mesh)"
+
+      - name: 🚀 Run Let's Encrypt certificate renewal playbook
+        id: renewal_run
+        run: |
+          echo "Running Let's Encrypt certificate renewal playbook..."
+          ansible-playbook -i inventory/devops-servers.yml \
+            playbooks/local/setup-letsencrypt-certificates.yml \
+            -e "cloudflare_api_token=${{ env.CLOUDFLARE_API_TOKEN }}" \
+            -e "cloudflare_zone_id=${{ env.CLOUDFLARE_ZONE_ID }}" \
+            -e "force_renewal=${{ github.event.inputs.force_renewal }}" \
+            -v
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+
+      - name: 🔔 Notify Discord (Success/Skipped)
+        if: success() && steps.renewal_run.outcome == 'success'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "⚠️ DISCORD_WEBHOOK_URL not set, skipping notification"
+            exit 0
+          fi
+
+          TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+          RENEWAL_STATUS="✅ Let's Encrypt certificates checked - still valid (no renewal needed)"
+          COLOR=3447003 # Blue
+
+          # Check if Ansible output indicates a renewal actually happened
+          if grep -q "Successfully received certificate" <<< "${{ steps.renewal_run.outputs.stdout }}"; then
+            RENEWAL_STATUS="✅ Let's Encrypt Certificates Renewed Successfully!"
+            COLOR=3066993 # Green
+          fi
+
+          curl -H "Content-Type: application/json" \
+            -X POST \
+            -d "{
+              \"embeds\": [{
+                \"title\": \"🔐 DevOps Let's Encrypt Certificate Renewal\",
+                \"description\": \"${RENEWAL_STATUS}\",
+                \"color\": ${COLOR},
+                \"fields\": [
+                  {\"name\": \"Trigger\", \"value\": \"${{ github.event_name == 'schedule' && 'Scheduled Monthly' || 'Manual' }}\", \"inline\": true},
+                  {\"name\": \"Force Renewal\", \"value\": \"${{ github.event.inputs.force_renewal }}\", \"inline\": true},
+                  {\"name\": \"Issuer\", \"value\": \"Let's Encrypt\", \"inline\": true},
+                  {\"name\": \"Challenge\", \"value\": \"DNS-01 (Cloudflare)\", \"inline\": true},
+                  {\"name\": \"VPN Access\", \"value\": \"WireGuard Only\", \"inline\": true},
+                  {\"name\": \"Browser Warnings\", \"value\": \"None (Trusted CA)\", \"inline\": true},
+                  {\"name\": \"Workflow Run\", \"value\": \"[View Run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\", \"inline\": false}
+                ],
+                \"timestamp\": \"${TIMESTAMP}\"
+              }]
+            }" \
+            "$DISCORD_WEBHOOK_URL"
+
+      - name: 🔔 Notify Discord (Failure)
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "⚠️ DISCORD_WEBHOOK_URL not set, skipping notification"
+            exit 0
+          fi
+
+          TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+
+          curl -H "Content-Type: application/json" \
+            -X POST \
+            -d "{
+              \"embeds\": [{
+                \"title\": \"❌ DevOps Let's Encrypt Certificate Renewal Failed\",
+                \"color\": 15158332,
+                \"fields\": [
+                  {\"name\": \"Trigger\", \"value\": \"${{ github.event_name == 'schedule' && 'Scheduled Monthly' || 'Manual' }}\", \"inline\": true},
+                  {\"name\": \"Force Renewal\", \"value\": \"${{ github.event.inputs.force_renewal }}\", \"inline\": true},
+                  {\"name\": \"Workflow Run\", \"value\": \"[View Logs](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})\", \"inline\": false}
+                ],
+                \"timestamp\": \"${TIMESTAMP}\"
+              }]
+            }" \
+            "$DISCORD_WEBHOOK_URL"

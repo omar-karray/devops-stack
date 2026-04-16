@@ -1,0 +1,106 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Install Cockpit (Optional)
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Install Cockpit web-based server management interface
+#
+# What this installs:
+#   • Cockpit core (web UI, terminal, logs)
+#   • Cockpit Storage (disk management)
+#   • Cockpit NetworkManager (network config)
+#
+# Access:
+#   • URL: https://<staging-ip>:9090
+#   • Login: root or deployer user
+#   • Requires VPN (WireGuard) connection
+#
+# Usage from Semaphore:
+#   Template: install-cockpit
+#   Inventory: inventory/devops-staging-v3-hosts.yml
+#   Playbook: playbooks/semaphore-devops/management/install-cockpit.yml
+#
+# Note: This is OPTIONAL. If you plan to build a custom Admin Console,
+#       you may not need Cockpit.
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🖥️ INSTALL COCKPIT (Optional)"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    vpn_range: "10.0.0.0/24"
+
+  tasks:
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   🖥️ INSTALL COCKPIT                                          ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "📋 Server: {{ ansible_hostname }} ({{ ansible_host }})"
+          - ""
+
+    - name: "🔍 Check if Cockpit is already installed"
+      command: which cockpit-bridge
+      register: cockpit_check
+      changed_when: false
+      failed_when: false
+
+    - name: "ℹ️ Cockpit already installed"
+      debug:
+        msg: "Cockpit is already installed. Skipping installation."
+      when: cockpit_check.rc == 0
+
+    - name: "📦 Install Cockpit"
+      block:
+        - name: "📦 Install Cockpit packages"
+          apt:
+            name:
+              - cockpit
+              - cockpit-storaged
+              - cockpit-networkmanager
+            state: present
+            update_cache: yes
+
+        - name: "🔥 Open firewall port 9090 for VPN only"
+          shell: ufw allow from {{ vpn_range }} to any port 9090 proto tcp comment "Cockpit (VPN only)"
+          changed_when: false
+
+        - name: "🚀 Enable and start Cockpit"
+          systemd:
+            name: cockpit.socket
+            enabled: yes
+            state: started
+
+      when: cockpit_check.rc != 0
+
+    - name: "✅ Verify Cockpit is running"
+      systemd:
+        name: cockpit.socket
+      register: cockpit_status
+
+    - name: "╔════════════════════════════════════════════════════════════════╗"
+      debug:
+        msg:
+          - "║                                                                ║"
+          - "║   ✅ COCKPIT INSTALLED                                        ║"
+          - "║                                                                ║"
+          - "╚════════════════════════════════════════════════════════════════╝"
+          - ""
+          - "🌐 Access Cockpit:"
+          - "  URL: https://{{ ansible_host }}:9090"
+          - "  Login: root or deployer"
+          - ""
+          - "⚠️ Requires VPN connection (WireGuard)"
+          - ""
+          - "📋 Features:"
+          - "  • Terminal access"
+          - "  • Service management"
+          - "  • Log viewer"
+          - "  • Storage management"
+          - "  • Network configuration"

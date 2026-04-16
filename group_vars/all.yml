@@ -1,0 +1,13 @@
+---
+# Global variables for all hosts
+# These apply to all servers in the inventory
+
+# Connection settings
+ansible_connection: ssh
+ansible_python_interpreter: /usr/bin/python3
+
+# SSH settings (disable strict host checking for testing)
+ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
+
+# Common facts gathering
+gather_facts: yes

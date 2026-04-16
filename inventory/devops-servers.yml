@@ -1,0 +1,25 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# INVENTORY: DevOps Server Only
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Use this for playbooks that target ONLY the DevOps server
+# Example: deploy-devops-stack.yml, setup-devops-ssh-keys.yml
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-servers.yml playbooks/deploy-devops-stack.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+all:
+  vars:
+    ansible_user: root
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
+
+  children:
+    devops:
+      hosts:
+        devops-server:
+          ansible_host: 10.0.0.1
+          vpn_fqdn: devops.vpn.internal
+          public_hostname: devops.example.com

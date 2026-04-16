@@ -1,0 +1,194 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Install Smallstep CLI on DevOps Host
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Install step CLI on the DevOps server host for use in Semaphore
+#
+# What this does:
+#   1. Downloads the latest stable step CLI release
+#   2. Installs to /usr/local/bin/step
+#   3. Verifies installation
+#   4. Makes it available for Docker volume mount to Semaphore
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-servers.yml \
+#     playbooks/local/install-step-cli.yml
+#
+# Prerequisites:
+#   - DevOps server accessible via SSH
+#   - wget or curl available
+#
+# Post-installation:
+#   - step CLI available at: /usr/local/bin/step
+#   - Mounted into Semaphore via docker-compose.yml
+#   - Can be used in Semaphore playbooks to issue SSH certificates
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "📦 Install Smallstep CLI on DevOps Host"
+  hosts: devops
+  become: true
+  gather_facts: yes
+
+  vars:
+    step_version: "0.27.4"
+    step_download_url: "https://dl.smallstep.com/gh-release/cli/gh-release-header/v{{ step_version }}/step_linux_{{ step_version }}_amd64.tar.gz"
+    step_install_dir: "/usr/local/bin"
+    step_temp_dir: "/tmp/step-install"
+
+  tasks:
+    - name: "ℹ️ Installation Overview"
+      debug:
+        msg: |
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   📦 INSTALLING SMALLSTEP CLI                                  ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+          Version: {{ step_version }}
+          Install Location: {{ step_install_dir }}/step
+          Architecture: Linux AMD64
+
+          This enables Semaphore to request SSH certificates from step-ca
+
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 1: Check if step CLI is already installed
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔍 Check if step CLI is already installed"
+      command: "{{ step_install_dir }}/step version"
+      register: step_check
+      failed_when: false
+      changed_when: false
+
+    - name: "📊 Current Installation Status"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 1: Installation Status Check
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if step_check.rc == 0 %}
+          ✅ step CLI is already installed
+             Version: {{ step_check.stdout | regex_search('Smallstep CLI/([0-9.]+)', '\\1') | first }}
+             Location: {{ step_install_dir }}/step
+          {% else %}
+          ⚠️  step CLI not found - will install now
+          {% endif %}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 2: Download and Install step CLI (if not present)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📥 Create temporary directory"
+      file:
+        path: "{{ step_temp_dir }}"
+        state: directory
+        mode: '0755'
+      when: step_check.rc != 0
+
+    - name: "📥 Download step CLI tarball"
+      get_url:
+        url: "{{ step_download_url }}"
+        dest: "{{ step_temp_dir }}/step.tar.gz"
+        mode: '0644'
+      when: step_check.rc != 0
+
+    - name: "📦 Extract step CLI tarball"
+      unarchive:
+        src: "{{ step_temp_dir }}/step.tar.gz"
+        dest: "{{ step_temp_dir }}"
+        remote_src: yes
+      when: step_check.rc != 0
+
+    - name: "📂 Install step CLI binary"
+      copy:
+        src: "{{ step_temp_dir }}/step_{{ step_version }}/bin/step"
+        dest: "{{ step_install_dir }}/step"
+        owner: root
+        group: root
+        mode: '0755'
+        remote_src: yes
+      when: step_check.rc != 0
+
+    - name: "🧹 Clean up temporary files"
+      file:
+        path: "{{ step_temp_dir }}"
+        state: absent
+      when: step_check.rc != 0
+
+    - name: "📊 Installation Complete"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 2: Installation Complete
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ step CLI installed successfully
+             Binary: {{ step_install_dir }}/step
+             Version: {{ step_version }}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      when: step_check.rc != 0
+
+    # ═══════════════════════════════════════════════════════════════
+    # STEP 3: Verify Installation
+    # ═══════════════════════════════════════════════════════════════
+    - name: "✅ Verify step CLI installation"
+      command: "{{ step_install_dir }}/step version"
+      register: step_verify
+      changed_when: false
+
+    - name: "📊 Verification Result"
+      debug:
+        msg: |
+          
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          STEP 3: Installation Verification
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          ✅ step CLI is working correctly
+          
+          Version Info:
+          {{ step_verify.stdout }}
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 Final Summary"
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ✅ SMALLSTEP CLI INSTALLED SUCCESSFULLY!                     ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📍 Installation Details:                                     ║
+          ║   - Binary: {{ step_install_dir }}/step                        ║
+          ║   - Version: {{ step_version }}                                ║
+          ║   - Platform: Linux AMD64                                      ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   🐳 Docker Volume Mount:                                      ║
+          ║   Add to docker-compose.prod.yml (semaphore service):          ║
+          ║                                                                ║
+          ║   volumes:                                                     ║
+          ║     - {{ step_install_dir }}/step:/usr/local/bin/step:ro      ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📋 Next Steps:                                               ║
+          ║   1. Update docker-compose.prod.yml to mount step CLI          ║
+          ║   2. Restart Semaphore: docker compose restart semaphore       ║
+          ║   3. Test: Run test-semaphore-staging-connectivity playbook    ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+          🔧 Quick Test:
+          - On host: step version
+          - In Semaphore: docker exec semaphore step version

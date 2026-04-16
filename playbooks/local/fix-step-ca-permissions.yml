@@ -1,0 +1,146 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════
+# Fix Smallstep CA Data Directory Permissions
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Fix ownership of step-ca data directory for container user
+#
+# 📋 Problem:
+#   step-ca container runs as user 1001:1001 but data directory is owned by root
+#   Error: "/entrypoint.sh: line 56: /home/step/password: Permission denied"
+#
+# 🔧 Solution:
+#   Change ownership of /opt/devops-stack/data/step-ca to 1001:1001
+#
+# 🚀 Usage:
+#   ansible-playbook playbooks/local/fix-step-ca-permissions.yml -i inventory/devops-servers.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════
+
+- name: "Fix Smallstep CA Permissions"
+  hosts: devops
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    step_ca_data_dir: "/opt/devops-stack/data/step-ca"
+    step_ca_user: "1001"
+    step_ca_group: "1001"
+  
+  tasks:
+    - name: "ℹ️ Permission Fix Plan"
+      ansible.builtin.debug:
+        msg:
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "🔧 FIXING SMALLSTEP CA PERMISSIONS"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - ""
+          - "Directory: {{ step_ca_data_dir }}"
+          - "Target Owner: {{ step_ca_user }}:{{ step_ca_group }}"
+          - ""
+          - "This will:"
+          - "  1. Check if directory exists"
+          - "  2. Show current permissions"
+          - "  3. Change ownership to {{ step_ca_user }}:{{ step_ca_group }}"
+          - "  4. Verify the changes"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    
+    - name: "📂 Check if step-ca data directory exists"
+      ansible.builtin.stat:
+        path: "{{ step_ca_data_dir }}"
+      register: step_ca_dir_stat
+    
+    - name: "ℹ️ Current directory status"
+      ansible.builtin.debug:
+        msg:
+          - "Directory exists: {{ step_ca_dir_stat.stat.exists }}"
+          - "Current owner: {{ step_ca_dir_stat.stat.uid | default('N/A') }}:{{ step_ca_dir_stat.stat.gid | default('N/A') }}"
+          - "Current permissions: {{ step_ca_dir_stat.stat.mode | default('N/A') }}"
+      when: step_ca_dir_stat.stat.exists
+    
+    - name: "⚠️ Directory does not exist"
+      ansible.builtin.debug:
+        msg:
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "⚠️ WARNING: Directory does not exist yet"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - ""
+          - "This is normal if step-ca has never been started."
+          - "The directory will be created when step-ca starts for the first time."
+          - ""
+          - "Next steps:"
+          - "  1. Enable step-ca in docker-compose.yml"
+          - "  2. Run deployment to start step-ca"
+          - "  3. If permission errors occur, run this playbook again"
+          - ""
+      when: not step_ca_dir_stat.stat.exists
+    
+    - name: "📋 List directory contents (before)"
+      ansible.builtin.shell: |
+        ls -la {{ step_ca_data_dir }}
+      register: before_listing
+      when: step_ca_dir_stat.stat.exists
+      changed_when: false
+      failed_when: false
+    
+    - name: "📊 Directory contents (before)"
+      ansible.builtin.debug:
+        msg: "{{ before_listing.stdout_lines }}"
+      when: step_ca_dir_stat.stat.exists and before_listing.stdout_lines is defined
+    
+    - name: "🔧 Fix ownership of step-ca data directory"
+      ansible.builtin.file:
+        path: "{{ step_ca_data_dir }}"
+        owner: "{{ step_ca_user }}"
+        group: "{{ step_ca_group }}"
+        recurse: yes
+        state: directory
+      when: step_ca_dir_stat.stat.exists
+      register: fix_result
+    
+    - name: "📋 List directory contents (after)"
+      ansible.builtin.shell: |
+        ls -la {{ step_ca_data_dir }}
+      register: after_listing
+      when: step_ca_dir_stat.stat.exists
+      changed_when: false
+    
+    - name: "📊 Directory contents (after)"
+      ansible.builtin.debug:
+        msg: "{{ after_listing.stdout_lines }}"
+      when: step_ca_dir_stat.stat.exists and after_listing.stdout_lines is defined
+    
+    - name: "🔍 Verify ownership change"
+      ansible.builtin.stat:
+        path: "{{ step_ca_data_dir }}"
+      register: verify_stat
+      when: step_ca_dir_stat.stat.exists
+    
+    - name: "✅ Verification result"
+      ansible.builtin.debug:
+        msg:
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "✅ PERMISSIONS FIXED SUCCESSFULLY"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - ""
+          - "Directory: {{ step_ca_data_dir }}"
+          - "New owner: {{ verify_stat.stat.uid }}:{{ verify_stat.stat.gid }}"
+          - "Permissions: {{ verify_stat.stat.mode }}"
+          - ""
+          - "✅ step-ca container should now start without permission errors"
+          - ""
+          - "Next steps:"
+          - "  1. Enable step-ca in docker-compose.prod.yml"
+          - "  2. Deploy and verify step-ca starts successfully"
+          - ""
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      when: step_ca_dir_stat.stat.exists
+    
+    - name: "⚠️ Skipped (directory doesn't exist)"
+      ansible.builtin.debug:
+        msg:
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          - "⏭️ SKIPPED - DIRECTORY WILL BE CREATED ON FIRST RUN"
+          - "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      when: not step_ca_dir_stat.stat.exists

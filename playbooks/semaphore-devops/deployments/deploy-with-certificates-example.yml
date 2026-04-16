@@ -1,0 +1,190 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# EXAMPLE: Deploy to Staging with SSH Certificates
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Example playbook demonstrating SSH certificate-based deployment
+#
+# This playbook shows how to:
+#   1. Request an SSH certificate from Smallstep CA
+#   2. Use the certificate for SSH authentication
+#   3. Deploy to staging servers without static keys
+#   4. Leverage automatic certificate expiry
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-staging-v3-hosts.yml \
+#     playbooks/staging/deploy-with-certificates-example.yml
+#
+# Prerequisites:
+#   - Smallstep CA initialized and running
+#   - Staging servers configured to trust CA
+#   - WireGuard VPN connectivity
+#
+# Security Benefits:
+#   - No static SSH keys
+#   - Certificate expires after deployment
+#   - Full audit trail in Smallstep CA
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Deploy Backend to Staging (with SSH Certificates)"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  # ═══════════════════════════════════════════════════════════════
+  # PRE-TASKS: Get SSH Certificate
+  # ═══════════════════════════════════════════════════════════════
+  pre_tasks:
+    - name: Display deployment header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🚀 DEPLOYING WITH SSH CERTIFICATES
+          ═══════════════════════════════════════════════════════════════
+          Target: {{ inventory_hostname }}
+          Date: {{ ansible_facts.date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+      run_once: true
+      delegate_to: localhost
+
+    # Request SSH certificate from Smallstep CA
+    - name: Request SSH certificate
+      block:
+        - name: Request certificate using role
+          include_role:
+            name: smallstep-ssh-cert
+          vars:
+            cert_ttl: "30m"              # Certificate valid for 30 minutes
+            cert_principal: "root"       # SSH as root user
+            cert_key_path: "/tmp/staging_deploy_key"
+            cert_path: "/tmp/staging_deploy_cert"
+      delegate_to: localhost
+      run_once: true
+
+  # ═══════════════════════════════════════════════════════════════
+  # TASKS: Deployment Steps
+  # ═══════════════════════════════════════════════════════════════
+  tasks:
+    # Example Task 1: System Information
+    - name: "📊 Get system information"
+      debug:
+        msg: |
+          ✅ Successfully connected using SSH certificate!
+          
+          Server: {{ ansible_hostname }}
+          IP: {{ ansible_default_ipv4.address }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          
+          🔐 Authentication method: SSH Certificate (Smallstep CA)
+          📅 Certificate expires: {{ cert_ttl }} from now
+
+    # Example Task 2: Check Docker Status
+    - name: "🐳 Check Docker status"
+      command: docker ps --format "table {{.Names}}\t{{.Status}}"
+      register: docker_status
+      changed_when: false
+      failed_when: false
+
+    - name: Display Docker containers
+      debug:
+        msg: |
+          🐳 DOCKER CONTAINERS
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {{ docker_status.stdout }}
+
+    # Example Task 3: Check Disk Space
+    - name: "💾 Check disk space"
+      command: df -h /
+      register: disk_space
+      changed_when: false
+
+    - name: Display disk space
+      debug:
+        msg: |
+          💾 DISK SPACE
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {{ disk_space.stdout }}
+
+    # Example Task 4: Simulate Backend Deployment
+    - name: "🚀 Simulate backend deployment"
+      debug:
+        msg: |
+          🚀 DEPLOYMENT SIMULATION
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          In a real deployment, this would:
+          
+          1. Pull latest code from Git
+          2. Run database migrations
+          3. Restart backend services
+          4. Verify health checks
+          5. Clean up old deployments
+          
+          All using the SSH certificate for authentication!
+
+  # ═══════════════════════════════════════════════════════════════
+  # POST-TASKS: Cleanup and Summary
+  # ═══════════════════════════════════════════════════════════════
+  post_tasks:
+    - name: Display deployment summary
+      debug:
+        msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   🎉🎉🎉  DEPLOYMENT COMPLETE!  🎉🎉🎉                        ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   ✅ SSH certificate authentication successful                 ║
+          ║   ✅ All deployment tasks completed                            ║
+          ║   ✅ Certificate will expire automatically in {{ cert_ttl }}   ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   🔐 Security Benefits:                                        ║
+          ║   - No static SSH keys used                                    ║
+          ║   - Certificate expires in {{ cert_ttl }} (auto)              ║
+          ║   - Full audit trail in Smallstep CA                           ║
+          ║   - Zero-trust security model                                  ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          
+          Certificate Details:
+          - Path: {{ cert_path }}
+          - Principal: {{ cert_principal }}
+          - Validity: {{ cert_ttl }}
+          - Target: {{ inventory_hostname }}
+      run_once: true
+      delegate_to: localhost
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# HOW TO ADAPT THIS FOR REAL DEPLOYMENTS
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# To use SSH certificates in your existing deployment playbooks:
+#
+# 1. Add pre_tasks block to request certificate:
+#    pre_tasks:
+#      - include_role: name=smallstep-ssh-cert
+#        vars:
+#          cert_ttl: "30m"
+#          cert_principal: "root"
+#
+# 2. Your existing tasks work unchanged!
+#    tasks:
+#      - name: Pull code
+#        git: ...
+#      - name: Restart services
+#        systemd: ...
+#
+# 3. Certificate expires automatically after TTL
+#    (no cleanup needed!)
+#
+# Examples:
+#   - playbooks/staging/deploy-backend.yml
+#   - playbooks/staging/deploy-frontend.yml
+#   - playbooks/staging/run-migrations.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════

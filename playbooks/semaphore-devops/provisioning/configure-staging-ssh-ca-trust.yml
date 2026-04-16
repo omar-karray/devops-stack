@@ -1,0 +1,258 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Configure Staging Servers to Trust Smallstep CA
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Configure staging servers to accept SSH certificates signed by Smallstep CA
+#
+# What this does:
+#   1. Retrieves SSH CA public key from Smallstep CA
+#   2. Installs CA public key on staging servers
+#   3. Configures SSHD to trust certificates from the CA
+#   4. Tests SSH certificate authentication
+#   5. (Optional) Removes old static SSH keys
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-staging-v3-hosts.yml \
+#     playbooks/staging/configure-ssh-ca-trust.yml
+#
+# Prerequisites:
+#   - Smallstep CA initialized and running
+#   - WireGuard VPN connectivity to staging servers
+#   - Root/sudo access to staging servers
+#
+# Safety:
+#   - Does NOT remove existing authorized_keys
+#   - Adds CA trust ALONGSIDE existing key-based auth
+#   - Can be safely run multiple times (idempotent)
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🔐 Configure Staging Servers to Trust Smallstep CA"
+  hosts: staging
+  become: true
+  gather_facts: yes
+
+  vars:
+    step_ca_url: "http://step-ca:9000"  # Internal Docker network (Semaphore → step-ca)
+    ssh_ca_pub_key_path: "/etc/ssh/ca-ssh.pub"
+
+  tasks:
+    - name: Display configuration header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🔐 CONFIGURE SSH CA TRUST
+          ═══════════════════════════════════════════════════════════════
+          Server: {{ inventory_hostname }}
+          CA: {{ step_ca_url }}
+          Date: {{ ansible_facts.date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 1: Get SSH CA Public Key from step-ca
+    # ═══════════════════════════════════════════════════════════════
+    # Option 1: Read directly from mounted volume (if available)
+    - name: "📥 Check if step-ca data is mounted"
+      stat:
+        path: /opt/devops-stack/data/step-ca/certs/ssh_host_ca_key.pub
+      register: step_ca_local_file
+      delegate_to: localhost
+      become: false  # Don't use sudo on Semaphore container
+      run_once: true
+
+    - name: "📥 Get SSH CA public key from local mount"
+      slurp:
+        src: /opt/devops-stack/data/step-ca/certs/ssh_host_ca_key.pub
+      register: ssh_ca_public_key_local
+      delegate_to: localhost
+      become: false  # Don't use sudo on Semaphore container
+      run_once: true
+      when: step_ca_local_file.stat.exists
+
+    - name: "📥 Set SSH CA public key from local mount"
+      set_fact:
+        ssh_ca_public_key:
+          stdout: "{{ ssh_ca_public_key_local.content | b64decode | trim }}"
+      run_once: true
+      when: step_ca_local_file.stat.exists
+
+    # Option 2: Fallback to docker exec via SSH to devops-server
+    - name: "📥 Get SSH CA public key via docker exec (fallback)"
+      shell: docker exec step-ca cat /home/step/certs/ssh_host_ca_key.pub
+      register: ssh_ca_public_key_remote
+      delegate_to: devops-server
+      run_once: true
+      changed_when: false
+      when: not step_ca_local_file.stat.exists
+
+    - name: "📥 Set SSH CA public key from docker exec"
+      set_fact:
+        ssh_ca_public_key:
+          stdout: "{{ ssh_ca_public_key_remote.stdout }}"
+      run_once: true
+      when: not step_ca_local_file.stat.exists
+
+    - name: Display CA public key info
+      debug:
+        msg: |
+          📥 SSH CA PUBLIC KEY RETRIEVED
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          Key Type: {{ ssh_ca_public_key.stdout.split()[0] }}
+          Key Fingerprint: Will be calculated...
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      run_once: true
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 2: Backup Current SSH Configuration
+    # ═══════════════════════════════════════════════════════════════
+    - name: "💾 Backup current sshd_config"
+      copy:
+        src: /etc/ssh/sshd_config
+        dest: /etc/ssh/sshd_config.backup-{{ ansible_facts.date_time.epoch }}
+        remote_src: yes
+        force: no  # Don't overwrite existing backups
+
+    - name: Display backup status
+      debug:
+        msg: "✅ SSH config backed up to /etc/ssh/sshd_config.backup-{{ ansible_facts.date_time.epoch }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 3: Install CA Public Key
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔑 Install SSH CA public key"
+      copy:
+        content: "{{ ssh_ca_public_key.stdout }}"
+        dest: "{{ ssh_ca_pub_key_path }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Display CA key installed
+      debug:
+        msg: "✅ CA public key installed: {{ ssh_ca_pub_key_path }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 4: Configure SSHD to Trust CA
+    # ═══════════════════════════════════════════════════════════════
+    - name: "⚙️  Check if CA trust is already configured"
+      shell: grep -q "^TrustedUserCAKeys {{ ssh_ca_pub_key_path }}" /etc/ssh/sshd_config
+      register: ca_trust_configured
+      changed_when: false
+      failed_when: false
+
+    - name: "⚙️  Add CA trust to sshd_config"
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        line: "TrustedUserCAKeys {{ ssh_ca_pub_key_path }}"
+        state: present
+        backup: yes
+      when: ca_trust_configured.rc != 0
+      notify: Restart SSH
+
+    - name: Display SSHD configuration status
+      debug:
+        msg: |
+          ⚙️  SSHD CONFIGURATION
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if ca_trust_configured.rc == 0 %}
+          ✅ CA trust already configured
+          {% else %}
+          ✅ CA trust added to sshd_config
+          {% endif %}
+          TrustedUserCAKeys: {{ ssh_ca_pub_key_path }}
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 5: Verify SSH Configuration
+    # ═══════════════════════════════════════════════════════════════
+    - name: "✅ Test SSHD configuration"
+      command: sshd -t
+      register: sshd_test
+      changed_when: false
+      failed_when: false
+
+    - name: "❌ Fail if SSHD configuration is invalid"
+      fail:
+        msg: |
+          SSHD configuration test failed!
+          Error: {{ sshd_test.stderr }}
+          
+          Restoring backup...
+          Run: sudo cp /etc/ssh/sshd_config.backup-* /etc/ssh/sshd_config
+      when: sshd_test.rc != 0
+
+    - name: Display SSHD test result
+      debug:
+        msg: "✅ SSHD configuration is valid"
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 6: Display Current Auth Methods
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 Get current authentication methods"
+      shell: |
+        echo "=== Current SSH Authentication Methods ==="
+        echo ""
+        echo "1. Static SSH Keys (authorized_keys):"
+        if [ -f ~/.ssh/authorized_keys ]; then
+          echo "   ✅ Present ($(wc -l < ~/.ssh/authorized_keys) keys)"
+        else
+          echo "   ❌ Not configured"
+        fi
+        echo ""
+        echo "2. CA-signed Certificates:"
+        if grep -q "^TrustedUserCAKeys" /etc/ssh/sshd_config; then
+          echo "   ✅ Enabled"
+          grep "^TrustedUserCAKeys" /etc/ssh/sshd_config
+        else
+          echo "   ❌ Not configured"
+        fi
+        echo ""
+        echo "=== Both methods are active (dual auth) ==="
+      register: auth_methods
+      changed_when: false
+
+    - name: Display authentication methods
+      debug:
+        msg: "{{ auth_methods.stdout_lines }}"
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: Display final summary
+      debug:
+        msg: |
+
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   🎉🎉🎉  SSH CA TRUST CONFIGURED!  🎉🎉🎉                    ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   ✅ CA public key installed                                   ║
+          ║   ✅ SSHD configured to trust CA                               ║
+          ║   ✅ Configuration validated                                   ║
+          ║   ✅ Static keys still active (safe)                           ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📍 Server: {{ inventory_hostname }}                          ║
+          ║   🔑 CA Key: {{ ssh_ca_pub_key_path }}                         ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   📋 Next Steps:                                               ║
+          ║   1. Test certificate authentication                           ║
+          ║   2. Run: playbooks/diagnostics/test-ssh-certificate.yml       ║
+          ║   3. Once verified, optionally remove static keys              ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+          🔧 Test Certificate Auth:
+          step ssh certificate test test-cert
+          ssh -i test-cert root@{{ ansible_host }}
+
+  handlers:
+    - name: Restart SSH
+      systemd:
+        name: ssh  # 'ssh' on Debian/Ubuntu, 'sshd' on RHEL/CentOS
+        state: restarted

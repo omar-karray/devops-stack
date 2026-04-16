@@ -1,0 +1,31 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# Smallstep SSH Certificate Role - Metadata
+# ═══════════════════════════════════════════════════════════════════════════════
+
+galaxy_info:
+  author: DevOps Team
+  description: Request and manage SSH certificates from Smallstep CA
+  company: MyOrg
+  license: MIT
+  min_ansible_version: "2.15"
+  
+  platforms:
+    - name: Ubuntu
+      versions:
+        - focal
+        - jammy
+    - name: Debian
+      versions:
+        - bullseye
+        - bookworm
+
+  galaxy_tags:
+    - ssh
+    - certificates
+    - security
+    - smallstep
+    - ca
+    - pki
+
+dependencies: []

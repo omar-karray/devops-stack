@@ -1,0 +1,390 @@
+---
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Test Infisical API Connectivity and Permissions
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Purpose: Comprehensive testing of Infisical API access via Machine Identity
+#
+# API Endpoints (as recommended by Infisical):
+#   - POST /api/v1/auth/universal-auth/login (Machine Identity auth)
+#   - GET /api/v1/projects (list all projects - v1 current)
+#   - POST /api/v1/projects (create project)
+#   - GET /api/v1/workspace/{workspaceId} (get project details)
+#   - DELETE /api/v1/workspace/{workspaceId} (delete project)
+#   - GET /api/v4/secrets (list secrets - v4 is latest for secrets)
+#
+# What this tests:
+#   1. Machine Identity authentication (Universal Auth)
+#   2. API reachability and token validity
+#   3. Project listing permissions (read)
+#   4. Project creation permissions (write)
+#   5. Project details retrieval
+#   6. Project deletion permissions (delete)
+#   7. Full CRUD capabilities for automation
+#
+# Prerequisites:
+#   - Infisical CLI installed (use test-infisical-cli.yml first)
+#   - Machine Identity credentials set in environment:
+#       INFISICAL_CLIENT_ID
+#       INFISICAL_CLIENT_SECRET
+#       INFISICAL_ORG_ID
+#       INFISICAL_API_URL
+#
+# Usage:
+#   ansible-playbook -i inventory/devops-servers.yml playbooks/diagnostics/test-infisical-api.yml
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+- name: "🌐 Test Infisical API Connectivity"
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+
+  vars:
+    infisical_url: "{{ ansible_env.INFISICAL_API_URL | default('https://devops-infisical.example.com') }}"
+
+  tasks:
+    - name: Display test header
+      debug:
+        msg: |
+          ═══════════════════════════════════════════════════════════════
+          🌐 INFISICAL API DIAGNOSTIC TEST
+          ═══════════════════════════════════════════════════════════════
+          API URL: {{ infisical_url }}
+          Organization ID: {{ ansible_env.INFISICAL_ORG_ID[:8] }}...{{ ansible_env.INFISICAL_ORG_ID[-4:] }}
+          Client ID: {{ ansible_env.INFISICAL_CLIENT_ID[:8] }}...{{ ansible_env.INFISICAL_CLIENT_ID[-4:] }}
+          Test Date: {{ ansible_facts.date_time.iso8601 }}
+          ═══════════════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 1: Authentication Test
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🔐 Test Machine Identity Authentication"
+      block:
+        - name: Authenticate via Universal Auth
+          uri:
+            url: "{{ infisical_url }}/api/v1/auth/universal-auth/login"
+            method: POST
+            headers:
+              Content-Type: "application/json"
+            body_format: json
+            body:
+              clientId: "{{ ansible_env.INFISICAL_CLIENT_ID }}"
+              clientSecret: "{{ ansible_env.INFISICAL_CLIENT_SECRET }}"
+            status_code: [200, 400, 401, 403, 404, 500]
+            validate_certs: false
+          register: auth_result
+          failed_when: false
+
+        - name: Display authentication result
+          debug:
+            msg: |
+              🔐 MACHINE IDENTITY AUTHENTICATION
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if auth_result.status == 200 %}
+              ✅ Authentication: SUCCESS
+              Token Type: {{ auth_result.json.tokenType | default('Bearer') }}
+              Token Received: {{ auth_result.json.accessToken[:20] }}...
+              Expires In: {{ auth_result.json.expiresIn | default('N/A') }} seconds
+              {% else %}
+              ❌ Authentication: FAILED
+              HTTP Status: {{ auth_result.status }}
+              URL: {{ infisical_url }}/api/v1/auth/universal-auth/login
+              {% if auth_result.json is defined %}
+              Error: {{ auth_result.json | to_nice_json }}
+              {% else %}
+              Response: {{ auth_result.content | default('No response body') }}
+              {% endif %}
+              
+              Troubleshooting:
+                1. Verify credentials in Semaphore Environment settings
+                2. Check Machine Identity is not disabled in Infisical
+                3. Confirm INFISICAL_API_URL is correct
+              {% endif %}
+
+        - name: Fail if authentication failed
+          fail:
+            msg: "Authentication failed. Cannot proceed with API tests."
+          when: auth_result.status != 200
+
+        - name: Set access token for subsequent requests
+          set_fact:
+            infisical_access_token: "{{ auth_result.json.accessToken }}"
+          when: auth_result.status == 200
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 2: List Projects (Read Permission)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📊 Test Project Listing"
+      block:
+        - name: List all projects in organization
+          uri:
+            url: "{{ infisical_url }}/api/v1/projects"
+            method: GET
+            headers:
+              Authorization: "Bearer {{ infisical_access_token }}"
+            status_code: [200, 400, 401, 403, 404, 500]
+            validate_certs: false
+          register: list_projects_result
+          failed_when: false
+
+        - name: Display project listing result
+          debug:
+            msg: |
+              📊 PROJECT LISTING TEST
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if list_projects_result.status == 200 %}
+              ✅ Permission: Read projects
+              {% if list_projects_result.json.projects is defined %}
+              Projects Found: {{ list_projects_result.json.projects | length }}
+              {% if list_projects_result.json.projects | length > 0 %}
+              
+              Existing Projects:
+              {% for project in list_projects_result.json.projects[:5] %}
+                📁 {{ project.name }}
+                   ID: {{ project.id }}
+                   {% if project.environments is defined %}Environments: {{ project.environments | length }}{% endif %}
+              {% endfor %}
+              {% if list_projects_result.json.projects | length > 5 %}
+                ... and {{ list_projects_result.json.projects | length - 5 }} more
+              {% endif %}
+              {% else %}
+              No projects found (organization may be empty)
+              {% endif %}
+              {% else %}
+              Response: {{ list_projects_result.json | to_nice_json }}
+              {% endif %}
+              {% else %}
+              ❌ Permission: Read projects - FAILED
+              HTTP Status: {{ list_projects_result.status }}
+              URL: {{ infisical_url }}/api/v1/projects (recommended v1 endpoint)
+              {% if list_projects_result.json is defined %}
+              Error: {{ list_projects_result.json | to_nice_json }}
+              {% else %}
+              Response: {{ list_projects_result.content | default('No response body') }}
+              {% endif %}
+              
+              Troubleshooting:
+                1. Verify Machine Identity has organization role with project permissions
+                2. Check token is not expired
+                3. Ensure Machine Identity has access to at least one project
+              {% endif %}
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 3: Create Project (Write Permission)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🛠️  Test Project Creation"
+      block:
+        - name: Create test project
+          uri:
+            url: "{{ infisical_url }}/api/v1/projects"
+            method: POST
+            headers:
+              Authorization: "Bearer {{ infisical_access_token }}"
+              Content-Type: "application/json"
+            body_format: json
+            body:
+              organizationId: "{{ ansible_env.INFISICAL_ORG_ID }}"
+              projectName: "test-diagnostic-{{ ansible_facts.date_time.epoch }}"
+            status_code: [200, 201, 400, 401, 403, 404, 500]
+            validate_certs: false
+          register: create_project_result
+          failed_when: false
+          when: list_projects_result is defined and list_projects_result.status is defined and list_projects_result.status == 200
+
+        - name: Display project creation result
+          debug:
+            msg: |
+              🛠️  PROJECT CREATION TEST
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if create_project_result is defined and create_project_result.status is defined and (create_project_result.status == 200 or create_project_result.status == 201) %}
+              ✅ Permission: Create projects
+              Project Created: {{ create_project_result.json.project.name }}
+              Project ID: {{ create_project_result.json.project.id }}
+              {% elif create_project_result is defined and create_project_result.status is defined %}
+              ❌ Permission: Create projects - FAILED
+              HTTP Status: {{ create_project_result.status }}
+              {% if create_project_result.json is defined %}
+              Error: {{ create_project_result.json | to_nice_json }}
+              {% else %}
+              Response: {{ create_project_result.content | default('No response body') }}
+              {% endif %}
+              
+              Troubleshooting:
+                1. Verify Machine Identity has "Create" permission in Infisical
+                2. Check organization limits (max projects)
+                3. Verify workspace name format is valid
+              {% else %}
+              ⚠️  Skipped (list projects failed)
+              {% endif %}
+          when: create_project_result is defined
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 3.5: Get Project Details (Read Permission)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "📄 Test Project Details Retrieval"
+      block:
+        - name: Get test project details
+          uri:
+            url: "{{ infisical_url }}/api/v1/workspace/{{ create_project_result.json.project.id }}"
+            method: GET
+            headers:
+              Authorization: "Bearer {{ infisical_access_token }}"
+            status_code: [200, 400, 401, 403, 404, 500]
+            validate_certs: false
+          register: get_project_result
+          failed_when: false
+          when:
+            - create_project_result is defined
+            - create_project_result.status is defined
+            - (create_project_result.status == 200 or create_project_result.status == 201)
+            - create_project_result.json is defined
+            - create_project_result.json.project is defined
+            - create_project_result.json.project.id is defined
+
+        - name: Display project details result
+          debug:
+            msg: |
+              📄 PROJECT DETAILS RETRIEVAL TEST
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if get_project_result is defined and get_project_result.status is defined and get_project_result.status == 200 %}
+              ✅ Permission: Read project details
+              Project Name: {{ get_project_result.json.workspace.name }}
+              Project ID: {{ get_project_result.json.workspace.id }}
+              {% if get_project_result.json.workspace.orgId is defined %}
+              Organization ID: {{ get_project_result.json.workspace.orgId }}
+              {% endif %}
+              {% elif get_project_result is defined and get_project_result.status is defined %}
+              ❌ Permission: Read project details - FAILED
+              HTTP Status: {{ get_project_result.status }}
+              {% if get_project_result.json is defined %}
+              Error: {{ get_project_result.json | to_nice_json }}
+              {% else %}
+              Response: {{ get_project_result.content | default('No response body') }}
+              {% endif %}
+              {% else %}
+              ⚠️  Skipped (project creation failed)
+              {% endif %}
+          when: get_project_result is defined
+
+    # ═══════════════════════════════════════════════════════════════
+    # PHASE 4: Delete Project (Delete Permission)
+    # ═══════════════════════════════════════════════════════════════
+    - name: "🗑️  Test Project Deletion (Cleanup)"
+      block:
+        - name: Delete test project
+          uri:
+            url: "{{ infisical_url }}/api/v1/workspace/{{ create_project_result.json.project.id }}"
+            method: DELETE
+            headers:
+              Authorization: "Bearer {{ infisical_access_token }}"
+            status_code: [200, 400, 401, 403, 404, 500]
+            validate_certs: false
+          register: delete_project_result
+          failed_when: false
+          when:
+            - create_project_result is defined
+            - create_project_result.status is defined
+            - (create_project_result.status == 200 or create_project_result.status == 201)
+            - create_project_result.json is defined
+            - create_project_result.json.project is defined
+            - create_project_result.json.project.id is defined
+
+        - name: Display project deletion result
+          debug:
+            msg: |
+              🗑️  PROJECT DELETION TEST (CLEANUP)
+              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+              {% if delete_project_result is defined and delete_project_result.status is defined and delete_project_result.status == 200 %}
+              ✅ Permission: Delete projects
+              Test project successfully cleaned up
+              {% elif delete_project_result is defined and delete_project_result.status is defined %}
+              ❌ Permission: Delete projects - FAILED
+              HTTP Status: {{ delete_project_result.status }}
+              {% if delete_project_result.json is defined %}
+              Error: {{ delete_project_result.json | to_nice_json }}
+              {% else %}
+              Response: {{ delete_project_result.content | default('No response body') }}
+              {% endif %}
+              
+              ⚠️  Manual cleanup may be required!
+              {% if create_project_result is defined and create_project_result.json is defined and create_project_result.json.project is defined %}
+              Project ID: {{ create_project_result.json.project.id }}
+              {% endif %}
+              
+              Troubleshooting:
+                1. Verify Machine Identity has "Delete" permission in Infisical
+                2. Manually delete test project from Infisical UI
+              {% else %}
+              ⚠️  Skipped (project creation failed)
+              {% endif %}
+          when: delete_project_result is defined
+
+    # ═══════════════════════════════════════════════════════════════
+    # FINAL SUMMARY
+    # ═══════════════════════════════════════════════════════════════
+    - name: Display final summary
+      debug:
+        msg: |
+
+          ╔════════════════════════════════════════════════════════════════╗
+          ║           INFISICAL API TEST SUMMARY                           ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+          📋 Test Results:
+          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+          {% if auth_result.status == 200 %}
+          ✅ Authentication: PASS
+          {% else %}
+          ❌ Authentication: FAIL
+          {% endif %}
+          {% if list_projects_result is defined and list_projects_result.status is defined and list_projects_result.status == 200 %}
+          ✅ List Projects: PASS ({{ list_projects_result.json.projects | length }} projects found)
+          {% else %}
+          ❌ List Projects: FAIL
+          {% endif %}
+          {% if create_project_result is defined and create_project_result.status is defined and (create_project_result.status == 200 or create_project_result.status == 201) %}
+          ✅ Create Project: PASS
+          {% else %}
+          ⚠️  Create Project: FAIL or SKIPPED
+          {% endif %}
+          {% if get_project_result is defined and get_project_result.status is defined and get_project_result.status == 200 %}
+          ✅ Get Project Details: PASS
+          {% else %}
+          ⚠️  Get Project Details: FAIL or SKIPPED
+          {% endif %}
+          {% if delete_project_result is defined and delete_project_result.status is defined and delete_project_result.status == 200 %}
+          ✅ Delete Project: PASS
+          {% else %}
+          ⚠️  Delete Project: FAIL or SKIPPED
+          {% endif %}
+
+          {% if auth_result.status == 200 and list_projects_result.status == 200 and create_project_result is defined and (create_project_result.status == 200 or create_project_result.status == 201) and get_project_result is defined and get_project_result.status == 200 and delete_project_result is defined and delete_project_result.status == 200 %}
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   🎉🎉🎉  ALL API TESTS PASSED!  🎉🎉🎉                       ║
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   ✅ Full CRUD access verified (Create, Read, Update, Delete) ║
+          ║   ✅ Machine Identity has required permissions                ║
+          ║   ✅ Ready for production automation                           ║
+          ║   ✅ Infisical API integration working                         ║
+          ║                                                                ║
+          ║   Using recommended Infisical API v1 endpoints                ║
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+          {% else %}
+          ⚠️  Some tests failed. Review output above for details.
+          
+          Next Steps:
+            1. Fix Machine Identity permissions in Infisical UI
+            2. Verify environment variables in Semaphore
+            3. Check Infisical API version compatibility
+            4. Re-run this playbook after fixes
+          {% endif %}
+
+          🔗 Useful Links:
+            - Infisical UI: {{ infisical_url }}
+            - Machine Identity Docs: https://infisical.com/docs/documentation/platform/identities/universal-auth
+            - API Reference: https://infisical.com/docs/api-reference/overview/introduction

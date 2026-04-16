@@ -1,0 +1,84 @@
+site_name: DevOps Stack
+site_description: Production-ready DevOps infrastructure boilerplate — Ansible, Docker, GitHub Actions, Infisical, Semaphore, Smallstep CA, WireGuard VPN
+site_url: https://your-org.github.io/devops-stack/
+repo_url: https://github.com/your-org/devops-stack
+repo_name: your-org/devops-stack
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - content.code.annotate
+    - search.suggest
+    - search.highlight
+  icon:
+    repo: fontawesome/brands/github
+
+plugins:
+  - search
+  - mermaid2
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:mermaid2.fence_mermaid_custom
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/your-org/devops-stack
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Quickstart: getting-started/quickstart.md
+      - Prerequisites: getting-started/prerequisites.md
+  - Architecture:
+      - Overview: architecture/overview.md
+      - Infrastructure Services: architecture/services.md
+      - Network & Security: architecture/network-security.md
+      - Provider System Roadmap: architecture/provider-system-roadmap.md
+  - Guides:
+      - CI/CD Pipeline: guides/cicd-pipeline.md
+      - Secrets Management: guides/secrets-management.md
+      - Staging Deployments: guides/staging-deployments.md
+      - SSH Certificates: guides/ssh-certificates.md
+      - SSL & DNS: guides/ssl-dns.md
+  - Reference:
+      - Playbook Catalog: reference/playbook-catalog.md
+      - Configuration: reference/configuration.md

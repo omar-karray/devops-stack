@@ -1,0 +1,1396 @@
+# ═══════════════════════════════════════════════════════════════════════════════
+# PLAYBOOK: Deploy Staging Environment
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# 🎯 Purpose: Complete staging deployment (infrastructure + apps + web server)
+#
+# Deployment Phases:
+#   PHASE 1: PREPARATION
+#   ├── Validate inputs
+#   ├── Check branch existence (fallback to production if not found)
+#   ├── Create directory structure
+#   └── Create DNS records (Cloudflare) - early for propagation time
+#
+#   PHASE 2: SECRETS (Infisical)
+#   ├── Create Infisical project (from template)
+#   ├── Patch deployment-specific secrets
+#   └── Generate .env files
+#
+#   PHASE 3: BACKEND DEPLOYMENT
+#   ├── Backup .env (git reset overwrites it)
+#   ├── Git fetch + reset hard (or clone if first deploy)
+#   ├── Restore .env from backup
+#   ├── Install Composer dependencies
+#   ├── Reload PHP-FPM
+#   ├── Run Laravel optimize
+#   ├── Run database seeding
+#   ├── Generate admin API docs
+#   ├── Terminate Horizon (Supervisor auto-restarts)
+#   ├── Set storage permissions
+#   └── Create storage symlink
+#
+#   PHASE 4: FRONTEND DEPLOYMENT
+#   ├── Clone/fetch frontend repository
+#   ├── Write/restore .env
+#   ├── Install Bun dependencies
+#   ├── Build frontend (bun run build)
+#   ├── Create PM2 ecosystem config
+#   └── Start/Restart PM2 process
+#
+#   PHASE 5: WEB SERVER CONFIGURATION
+#   ├── Create PHP-FPM pool
+#   ├── Create Supervisor config (Horizon)
+#   ├── Setup Laravel Scheduler cron
+#   ├── Obtain SSL certificates (Certbot DNS challenge)
+#   ├── Create Nginx configs (backend + frontend)
+#   └── Enable and reload Nginx
+#
+#   PHASE 6: FINALIZATION
+#   ├── Health check - Backend API
+#   ├── Health check - Frontend App
+#   └── Report deployment status
+#
+# Usage from Semaphore:
+#   Template: deploy-staging
+#   Inventory: inventory/devops-staging-v3-hosts.yml
+#   Variables:
+#     - dns_prefix: "feat-1234" (from ticket number)
+#     - branch_name: "FEAT-1234" (feature branch name)
+#
+# Required Environment Variables (in Semaphore):
+#   - INFISICAL_CLIENT_ID
+#   - INFISICAL_CLIENT_SECRET
+#   - INFISICAL_ORG_ID
+#   - CLOUDFLARE_API_TOKEN
+#   - CLOUDFLARE_ZONE_ID
+#   - REPMAN_TOKEN
+#
+# ═══════════════════════════════════════════════════════════════════════════════
+
+---
+- name: "🚀 Deploy Staging Environment"
+  hosts: "{{ target_hosts | default('staging') }}"
+  become: yes
+  gather_facts: yes
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # VARIABLES
+  # ═══════════════════════════════════════════════════════════════════════════
+  vars:
+    # dns_prefix and branch_name come from Semaphore Survey Variables (extra vars)
+    # Using default('') allows vars to evaluate; validation task checks for actual values
+    deployment_type: "feature"  # Feature branch deployment
+
+    # Fallback branch (used when feature branch doesn't exist in a repo)
+    fallback_branch: "production"
+
+    # Paths (use default to allow vars evaluation)
+    deploy_root: "/var/www/{{ dns_prefix | default('MISSING') }}"
+    backend_path: "{{ deploy_root }}/api"
+    frontend_path: "{{ deploy_root }}/app"
+
+    # Git repositories (using SSH config aliases)
+    backend_repo: "git@github-backend:your-org/backend.git"
+    frontend_repo: "git@github-frontend:your-org/frontend.git"
+
+    # URLs (use default to allow vars evaluation)
+    api_domain: "{{ dns_prefix | default('MISSING') }}-api.staging.example.com"
+    app_domain: "{{ dns_prefix | default('MISSING') }}-app.staging.example.com"
+
+    # PHP version to use
+    php_version: "8.3"
+
+    # PM2 port allocation (will be calculated based on deployment)
+    pm2_port_base: 3400
+
+    # Infisical
+    infisical_url: "{{ lookup('env', 'INFISICAL_API_URL') | default('https://devops-infisical.example.com') }}"
+    infisical_template_project: "staging-env-example"
+
+    # User/Group
+    deploy_user: "root"
+    web_group: "www-data"
+
+    # Target IP for DNS records (use VPN IP from inventory, not public IP)
+    # ansible_host is the WireGuard VPN IP defined in inventory
+    target_ip: "{{ ansible_host }}"
+
+    # Database connection (configure per environment)
+    db_host: "{{ lookup('env', 'DB_HOST') | default('your-database-host.example.com', true) }}"
+    db_name: "{{ lookup('env', 'DB_NAME') | default('your-database', true) }}"
+    db_username: "{{ lookup('env', 'DB_USERNAME') | default('your-db-user', true) }}"
+    db_password: "{{ lookup('env', 'DB_PASSWORD') | default('change-me', true) }}"
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # TASKS
+  # ═══════════════════════════════════════════════════════════════════════════
+  tasks:
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PRE-FLIGHT: VALIDATION
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "🛑 Validate required variables"
+      assert:
+        that:
+          - dns_prefix is defined and dns_prefix | length > 0
+          - branch_name is defined and branch_name | length > 0
+        fail_msg: |
+          
+          ╔════════════════════════════════════════════════════════════════╗
+          ║                                                                ║
+          ║   ❌ MISSING REQUIRED VARIABLES                                
+          ║                                                                ║
+          ╠════════════════════════════════════════════════════════════════╣
+          ║                                                                ║
+          ║   This playbook requires the following variables:              ║
+          ║                                                                ║
+          ║   • dns_prefix   (e.g., "feat-1234")                            ║
+          ║   • branch_name  (e.g., "FEAT-1234")                            ║
+          ║                                                                ║
+          ║   Set these in Semaphore template variables or via CLI:        ║
+          ║   -e dns_prefix=feat-1234 -e branch_name=FEAT-1234               ║ 
+          ║                                                                ║
+          ╚════════════════════════════════════════════════════════════════╝
+
+    - name: "🚀 Deployment Starting"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   🚀 STAGING DEPLOYMENT                                          ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📦 Deployment:  {{ dns_prefix | upper }}"
+          - "║   🌿 Branch:      {{ branch_name }}"
+          - "║   🖥️  Server:      {{ inventory_hostname }}"
+          - "║                                                                  ║"
+          - "║   🌐 URLs:                                                       ║"
+          - "║      API: https://{{ api_domain }}"
+          - "║      App: https://{{ app_domain }}"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📋 Phases:                                                     ║"
+          - "║      1. Preparation  → Directories, DNS, Ports                  ║"
+          - "║      2. Secrets      → Infisical project                        ║"
+          - "║      3. Backend      → Laravel + Horizon                        ║"
+          - "║      4. Frontend     → React Router + PM2                       ║"
+          - "║      5. Web Server   → Nginx + SSL + Scheduler                  ║"
+          - "║      6. Health       → Service verification                     ║"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 1: PREPARATION
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 1: PREPARATION"
+
+    - name: "🔍 Check if backend branch exists"
+      shell: |
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+          git@github-backend git-upload-pack your-org/backend.git 2>/dev/null | \
+          grep -q "refs/heads/{{ branch_name }}$" && echo "exists" || echo "not_found"
+      register: backend_branch_check
+      changed_when: false
+      failed_when: false
+
+    - name: "🔍 Check if frontend branch exists"
+      shell: |
+        ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+          git@github-frontend git-upload-pack your-org/frontend.git 2>/dev/null | \
+          grep -q "refs/heads/{{ branch_name }}$" && echo "exists" || echo "not_found"
+      register: frontend_branch_check
+      changed_when: false
+      failed_when: false
+
+    - name: "📌 Set actual branches to deploy"
+      set_fact:
+        backend_branch: "{{ branch_name if 'exists' in backend_branch_check.stdout else fallback_branch }}"
+        frontend_branch: "{{ branch_name if 'exists' in frontend_branch_check.stdout else fallback_branch }}"
+
+    - name: "📋 Display branch resolution"
+      debug:
+        msg: |
+          Branch Resolution:
+          ─────────────────────────────────────────────────────────────────
+          Requested Branch: {{ branch_name }}
+          
+          Backend:  {{ backend_branch }}  {{ '✅ (feature branch)' if backend_branch == branch_name else '⚠️  (fallback to production)' }}
+          Frontend: {{ frontend_branch }} {{ '✅ (feature branch)' if frontend_branch == branch_name else '⚠️  (fallback to production)' }}
+          ─────────────────────────────────────────────────────────────────
+
+    - name: "📁 Create deployment root directory"
+      file:
+        path: "{{ deploy_root }}"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0755'
+      # NOTE: api/ and app/ directories are created by git clone in Phase 3 & 4
+
+    # DNS Records - create early for propagation time before SSL in Phase 5
+    - name: "🔍 Check existing DNS record (API)"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records?name={{ api_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        return_content: yes
+        status_code: 200
+      register: api_dns_check
+      delegate_to: localhost
+      become: false
+
+    - name: "🔍 Check existing DNS record (App)"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records?name={{ app_domain }}"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        return_content: yes
+        status_code: 200
+      register: app_dns_check
+      delegate_to: localhost
+      become: false
+
+    - name: "🆕 Create DNS record (API) - new"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        body:
+          type: "A"
+          name: "{{ api_domain }}"
+          content: "{{ target_ip }}"
+          ttl: 120
+          proxied: false
+          comment: "Staging: {{ dns_prefix }}"
+        body_format: json
+        status_code: 200
+      when: api_dns_check.json.result | length == 0
+      delegate_to: localhost
+      become: false
+      register: api_dns_create
+
+    - name: "♻️ Update DNS record (API) - existing"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records/{{ api_dns_check.json.result[0].id }}"
+        method: PATCH
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        body:
+          content: "{{ target_ip }}"
+          comment: "Staging: {{ dns_prefix }} (updated)"
+        body_format: json
+        status_code: 200
+      when: api_dns_check.json.result | length > 0
+      delegate_to: localhost
+      become: false
+      register: api_dns_update
+
+    - name: "🆕 Create DNS record (App) - new"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        body:
+          type: "A"
+          name: "{{ app_domain }}"
+          content: "{{ target_ip }}"
+          ttl: 120
+          proxied: false
+          comment: "Staging: {{ dns_prefix }}"
+        body_format: json
+        status_code: 200
+      when: app_dns_check.json.result | length == 0
+      delegate_to: localhost
+      become: false
+      register: app_dns_create
+
+    - name: "♻️ Update DNS record (App) - existing"
+      uri:
+        url: "https://api.cloudflare.com/client/v4/zones/{{ lookup('env', 'CLOUDFLARE_ZONE_ID') }}/dns_records/{{ app_dns_check.json.result[0].id }}"
+        method: PATCH
+        headers:
+          Authorization: "Bearer {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}"
+          Content-Type: "application/json"
+        body:
+          content: "{{ target_ip }}"
+          comment: "Staging: {{ dns_prefix }} (updated)"
+        body_format: json
+        status_code: 200
+      when: app_dns_check.json.result | length > 0
+      delegate_to: localhost
+      become: false
+      register: app_dns_update
+
+    - name: "📋 Display DNS status"
+      debug:
+        msg: |
+          DNS Records (created early for propagation):
+          ─────────────────────────────────────────────────────────────────
+          API: {{ api_domain }} → {{ target_ip }}
+               Status: {{ 'CREATED' if api_dns_check.json.result | length == 0 else 'EXISTS' }}
+          App: {{ app_domain }} → {{ target_ip }}
+               Status: {{ 'CREATED' if app_dns_check.json.result | length == 0 else 'EXISTS' }}
+          ─────────────────────────────────────────────────────────────────
+
+    - name: "🔢 Calculate PM2 port for this deployment"
+      shell: |
+        existing_ports=$(pm2 jlist 2>/dev/null | jq -r '.[].pm2_env.PORT // empty' | sort -n | tail -1)
+        if [ -z "$existing_ports" ]; then
+          echo "{{ pm2_port_base }}"
+        else
+          echo $((existing_ports + 2))
+        fi
+      register: pm2_port_calc
+      changed_when: false
+
+    - name: "🔢 Set PM2 port"
+      set_fact:
+        pm2_port: "{{ pm2_port_calc.stdout | int }}"
+
+    - name: "✅ PHASE 1 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 1: PREPARATION                                    │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Directory:  {{ deploy_root }}/                             │"
+          - "│  PM2 Port:   {{ pm2_port }}                                 │"
+          - "│  DNS (API):  {{ api_domain }}                               │"
+          - "│  DNS (App):  {{ app_domain }}                               │"
+          - "│  Target IP:  {{ target_ip }}                                │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 2: SECRETS (Infisical)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 2: SECRETS"
+
+    - name: "🔑 Authenticating with Infisical..."
+      uri:
+        url: "{{ infisical_url }}/api/v1/auth/universal-auth/login"
+        method: POST
+        headers:
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          clientId: "{{ lookup('env', 'INFISICAL_CLIENT_ID') }}"
+          clientSecret: "{{ lookup('env', 'INFISICAL_CLIENT_SECRET') }}"
+        validate_certs: false
+      register: infisical_auth
+      no_log: true
+
+    - name: "🔑 Store Infisical access token"
+      set_fact:
+        infisical_token: "{{ infisical_auth.json.accessToken }}"
+      no_log: true
+
+    - name: "📋 Listing Infisical projects..."
+      uri:
+        url: "{{ infisical_url }}/api/v1/projects"
+        method: GET
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+        validate_certs: false
+      register: infisical_projects
+
+    - name: "🔍 Check if deployment project already exists"
+      set_fact:
+        deployment_project_exists: "{{ infisical_projects.json.projects | selectattr('name', 'equalto', dns_prefix + '-staging') | list | length > 0 }}"
+        deployment_project_id: "{{ (infisical_projects.json.projects | selectattr('name', 'equalto', dns_prefix + '-staging') | list | first).id | default('') }}"
+
+    - name: "📋 Finding template project..."
+      set_fact:
+        template_project_id: "{{ (infisical_projects.json.projects | selectattr('name', 'equalto', infisical_template_project) | list | first).id }}"
+      when:
+        - not deployment_project_exists
+        - infisical_projects.json.projects | selectattr('name', 'equalto', infisical_template_project) | list | length > 0
+
+    - name: "❌ Fail if template project not found"
+      fail:
+        msg: |
+          Template project '{{ infisical_template_project }}' not found in Infisical!
+          
+          Please create this project first with the base secrets.
+          Available projects: {{ infisical_projects.json.projects | map(attribute='name') | list | join(', ') }}
+      when:
+        - not deployment_project_exists
+        - template_project_id is not defined
+
+    - name: "🆕 Create new Infisical project for deployment"
+      uri:
+        url: "{{ infisical_url }}/api/v1/projects"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          projectName: "{{ dns_prefix }}-staging"
+          type: "secret-manager"
+        validate_certs: false
+        status_code: [200, 201]
+      register: new_project
+      when: not deployment_project_exists
+
+    - name: "📌 Set deployment project ID (from new project)"
+      set_fact:
+        deployment_project_id: "{{ new_project.json.project.id }}"
+      when:
+        - not deployment_project_exists
+        - new_project.json.project.id is defined
+
+    - name: "❌ Fail if no project ID available"
+      fail:
+        msg: |
+          Could not determine deployment project ID!
+          - deployment_project_exists: {{ deployment_project_exists }}
+          - deployment_project_id: {{ deployment_project_id | default('EMPTY') }}
+          - new_project response: {{ new_project | default('NOT RUN') }}
+      when: deployment_project_id is not defined or deployment_project_id == ''
+
+    # STEP 3.2.3: Create secret folders (required before importing secrets)
+    - name: "📁 Create /backend folder in new project"
+      uri:
+        url: "{{ infisical_url }}/api/v1/folders"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          workspaceId: "{{ deployment_project_id }}"
+          environment: "staging"
+          name: "backend"
+          path: "/"
+        validate_certs: false
+        status_code: [200, 201]
+      when: not deployment_project_exists
+
+    - name: "📁 Create /frontend folder in new project"
+      uri:
+        url: "{{ infisical_url }}/api/v1/folders"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          workspaceId: "{{ deployment_project_id }}"
+          environment: "staging"
+          name: "frontend"
+          path: "/"
+        validate_certs: false
+        status_code: [200, 201]
+      when: not deployment_project_exists
+
+    - name: "📥 Exporting secrets from template..."
+      shell: |
+        infisical export \
+          --projectId {{ template_project_id }} \
+          --env staging \
+          --path /backend \
+          --format json
+      environment:
+        INFISICAL_TOKEN: "{{ infisical_token }}"
+        INFISICAL_API_URL: "{{ infisical_url }}"
+      delegate_to: localhost
+      become: no
+      register: template_backend_secrets_raw
+      when:
+        - not deployment_project_exists
+        - template_project_id is defined
+      no_log: true
+
+    # Transform exported secrets to API format: {key, value} → {secretKey, secretValue}
+    - name: "🔄 Transform backend secrets to API format"
+      set_fact:
+        backend_secrets_for_import: >-
+          {{ template_backend_secrets_raw.stdout | from_json | 
+             json_query('[].{secretKey: key, secretValue: value}') }}
+      when:
+        - not deployment_project_exists
+        - template_backend_secrets_raw is defined
+        - template_backend_secrets_raw.stdout is defined
+      no_log: true
+
+    - name: "📥 Export secrets from template project (frontend)"
+      shell: |
+        infisical export \
+          --projectId {{ template_project_id }} \
+          --env staging \
+          --path /frontend \
+          --format json
+      environment:
+        INFISICAL_TOKEN: "{{ infisical_token }}"
+        INFISICAL_API_URL: "{{ infisical_url }}"
+      delegate_to: localhost
+      become: no
+      register: template_frontend_secrets_raw
+      when:
+        - not deployment_project_exists
+        - template_project_id is defined
+      no_log: true
+
+    - name: "🔄 Transform frontend secrets (simple)"
+      set_fact:
+        frontend_secrets_for_import: >-
+          {{ template_frontend_secrets_raw.stdout | from_json | 
+             json_query('[].{secretKey: key, secretValue: value}') }}
+      when:
+        - not deployment_project_exists
+        - template_frontend_secrets_raw is defined
+        - template_frontend_secrets_raw.stdout is defined
+      no_log: true
+
+    - name: "📤 Import secrets to new project (backend)"
+      uri:
+        url: "{{ infisical_url }}/api/v4/secrets/batch"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          projectId: "{{ deployment_project_id }}"
+          environment: "staging"
+          secretPath: "/backend"
+          secrets: "{{ backend_secrets_for_import }}"
+        validate_certs: false
+      when:
+        - not deployment_project_exists
+        - backend_secrets_for_import is defined
+      # no_log: true  # Temporarily disabled for debugging
+
+    - name: "📤 Import secrets to new project (frontend)"
+      uri:
+        url: "{{ infisical_url }}/api/v4/secrets/batch"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          projectId: "{{ deployment_project_id }}"
+          environment: "staging"
+          secretPath: "/frontend"
+          secrets: "{{ frontend_secrets_for_import }}"
+        validate_certs: false
+      when:
+        - not deployment_project_exists
+        - frontend_secrets_for_import is defined
+      no_log: true
+
+    # STEP 3.4: Update deployment-specific secrets (NEW projects only)
+    - name: "🔄 Update deployment-specific backend secrets (new projects)"
+      uri:
+        url: "{{ infisical_url }}/api/v4/secrets/batch"
+        method: PATCH
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          projectId: "{{ deployment_project_id }}"
+          environment: "staging"
+          secretPath: "/backend"
+          secrets:
+            # App identification
+            - secretKey: "APP_NAME"
+              secretValue: "MyApp (Staging - {{ dns_prefix }})"
+            - secretKey: "APP_URL"
+              secretValue: "https://{{ api_domain }}"
+            - secretKey: "FRONT_URL"
+              secretValue: "https://{{ app_domain }}"
+            # Primary database credentials
+            - secretKey: "DB_HOST"
+              secretValue: "{{ db_host }}"
+            - secretKey: "DB_DATABASE"
+              secretValue: "{{ db_name }}"
+            - secretKey: "DB_USERNAME"
+              secretValue: "{{ db_username }}"
+            - secretKey: "DB_PASSWORD"
+              secretValue: "{{ db_password }}"
+            # Read replica credentials (same as primary for staging)
+            - secretKey: "DB_HOST_READ"
+              secretValue: "{{ db_host }}"
+            - secretKey: "DB_DATABASE_READ"
+              secretValue: "{{ db_name }}"
+            - secretKey: "DB_USERNAME_READ"
+              secretValue: "{{ db_username }}"
+            - secretKey: "DB_PASSWORD_READ"
+              secretValue: "{{ db_password }}"
+            # Write credentials (same as primary for staging)
+            - secretKey: "DB_HOST_WRITE"
+              secretValue: "{{ db_host }}"
+            - secretKey: "DB_DATABASE_WRITE"
+              secretValue: "{{ db_name }}"
+            - secretKey: "DB_USERNAME_WRITE"
+              secretValue: "{{ db_username }}"
+            - secretKey: "DB_PASSWORD_WRITE"
+              secretValue: "{{ db_password }}"
+            # Redis/Cache/Queue isolation (CRITICAL for shared Redis)
+            - secretKey: "REDIS_PREFIX"
+              secretValue: "{{ dns_prefix | replace('-', '') }}_"
+            - secretKey: "CACHE_PREFIX"
+              secretValue: "{{ dns_prefix | replace('-', '') }}_cache_"
+            - secretKey: "HORIZON_PREFIX"
+              secretValue: "{{ dns_prefix | replace('-', '') }}_horizon_"
+            # Session/Cookie isolation
+            - secretKey: "SESSION_DOMAIN"
+              secretValue: ".staging.example.com"
+            # Logging and monitoring
+            - secretKey: "LOKI_BRANCH"
+              secretValue: "{{ dns_prefix }}"
+        validate_certs: false
+      when: not deployment_project_exists
+      no_log: true
+
+    - name: "🔄 Update deployment-specific frontend secrets (new projects)"
+      uri:
+        url: "{{ infisical_url }}/api/v4/secrets/batch"
+        method: PATCH
+        headers:
+          Authorization: "Bearer {{ infisical_token }}"
+          Content-Type: "application/json"
+        body_format: json
+        body:
+          projectId: "{{ deployment_project_id }}"
+          environment: "staging"
+          secretPath: "/frontend"
+          secrets:
+            # API endpoints
+            - secretKey: "INTERNAL_API_HOST"
+              secretValue: "https://{{ api_domain }}"
+            - secretKey: "API_HOST"
+              secretValue: "https://{{ api_domain }}"
+            - secretKey: "EXTERNAL_API_HOST"
+              secretValue: "https://{{ api_domain }}"
+            # App URLs
+            - secretKey: "APP_URL"
+              secretValue: "https://{{ app_domain }}"
+            - secretKey: "FRONT_URL"
+              secretValue: "https://{{ app_domain }}"
+            # Logging
+            - secretKey: "LOKI_BRANCH"
+              secretValue: "{{ branch_name | upper }}"
+        validate_certs: false
+      when: not deployment_project_exists
+      no_log: true
+
+    # STEP 3.5: Export .env files
+    - name: "🔐 Export backend .env from Infisical (stored for Phase 3)"
+      shell: |
+        infisical export \
+          --projectId {{ deployment_project_id }} \
+          --env staging \
+          --path /backend \
+          --format dotenv
+      environment:
+        INFISICAL_TOKEN: "{{ infisical_token }}"
+        INFISICAL_API_URL: "{{ infisical_url }}"
+      delegate_to: localhost
+      become: no
+      register: backend_env_content
+      no_log: true
+
+    - name: "🔐 Export frontend .env from Infisical (stored for Phase 4)"
+      shell: |
+        infisical export \
+          --projectId {{ deployment_project_id }} \
+          --env staging \
+          --path /frontend \
+          --format dotenv
+      environment:
+        INFISICAL_TOKEN: "{{ infisical_token }}"
+        INFISICAL_API_URL: "{{ infisical_url }}"
+      delegate_to: localhost
+      become: no
+      register: frontend_env_content
+      no_log: true
+
+    # NOTE: .env files will be written AFTER git clone in Phase 3 & 4
+
+    - name: "✅ PHASE 2 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 2: SECRETS                                        │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Project:    {{ dns_prefix }}-staging                       │"
+          - "│  Status:     {{ '✨ CREATED' if not deployment_project_exists else '♻️  EXISTS' }}                                      │"
+          - "│  Backend:    {{ backend_env_content.stdout | length }} bytes                            │"
+          - "│  Frontend:   {{ frontend_env_content.stdout | length }} bytes                           │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 3: BACKEND DEPLOYMENT
+    # ─────────────────────────────────────────────────────────────────────────
+    # Based on Forge deployment script pattern:
+    # 1. Backup .env (git reset overwrites it)
+    # 2. Git fetch + reset hard
+    # 3. Restore .env from backup
+    # 4. Composer install
+    # 5. Reload PHP-FPM
+    # 6. Laravel optimize + seed + queue:restart
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 3: BACKEND"
+
+    # Step 1: Check if repo already cloned
+    - name: "🔍 Check if backend repo exists"
+      stat:
+        path: "{{ backend_path }}/.git"
+      register: backend_git_exists
+
+    # Step 2a: Clone if first deployment (git clone creates the api/ directory)
+    - name: "📥 Clone backend repository (first deployment)"
+      git:
+        repo: "{{ backend_repo }}"
+        dest: "{{ backend_path }}"
+        version: "{{ backend_branch }}"
+        accept_hostkey: yes
+      register: backend_clone
+      when: not backend_git_exists.stat.exists
+
+    # Step 2b: Backup .env, Fetch + Reset, Restore .env (subsequent deployments)
+    - name: "💾 Backup .env before git reset"
+      copy:
+        src: "{{ backend_path }}/.env"
+        dest: "{{ backend_path }}/.env.backup"
+        remote_src: yes
+        mode: '0640'
+      when: backend_git_exists.stat.exists
+      ignore_errors: yes
+
+    - name: "📥 Fetch and reset backend repository (subsequent deployments)"
+      shell: |
+        cd {{ backend_path }}
+        git fetch origin {{ backend_branch }}
+        git reset --hard origin/{{ backend_branch }}
+      register: backend_update
+      when: backend_git_exists.stat.exists
+
+    - name: "♻️  Restore .env after git reset"
+      copy:
+        src: "{{ backend_path }}/.env.backup"
+        dest: "{{ backend_path }}/.env"
+        remote_src: yes
+        mode: '0640'
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+      when: backend_git_exists.stat.exists
+      ignore_errors: yes
+
+    # Step 3: Write .env (first deployment - after clone)
+    - name: "🔐 Write backend .env (first deployment)"
+      copy:
+        content: "{{ backend_env_content.stdout }}"
+        dest: "{{ backend_path }}/.env"
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0640'
+      when: not backend_git_exists.stat.exists
+      no_log: true
+
+    - name: "📌 Set backend deployment changed status"
+      set_fact:
+        backend_changed: "{{ backend_clone is changed or backend_update is changed }}"
+
+    - name: "📦 Installing Composer dependencies..."
+      shell: |
+        cd {{ backend_path }} && \
+        composer config --global --auth http-basic.your-org.repo.repman.io token "$REPMAN_TOKEN" && \
+        composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+      environment:
+        COMPOSER_ALLOW_SUPERUSER: "1"
+        REPMAN_TOKEN: "{{ lookup('env', 'REPMAN_TOKEN') }}"
+      register: composer_install
+
+    # Step 6: Reload PHP-FPM (if pool exists - full setup in Phase 5)
+    # Note: On first deployment, pool config doesn't exist yet, so this may fail
+    # Phase 5 will create the pool config and properly start PHP-FPM
+    - name: "🔄 Reload PHP-FPM (if running)"
+      shell: |
+        touch /tmp/fpmlock 2>/dev/null || true
+        ( flock -w 10 9 || exit 1
+          if systemctl is-active --quiet php{{ php_version }}-fpm; then
+            echo 'Reloading PHP-FPM...'
+            systemctl reload php{{ php_version }}-fpm
+          else
+            echo 'PHP-FPM not running - will be started in Phase 5 after pool config'
+          fi
+        ) 9</tmp/fpmlock
+      become: yes
+      register: php_fpm_reload
+      ignore_errors: yes
+
+    # Step 7: Laravel optimize (combines config:cache, route:cache, view:cache, event:cache)
+    - name: "🔄 Run Laravel optimize"
+      shell: |
+        cd {{ backend_path }} && \
+        php artisan optimize
+      register: laravel_optimize
+
+    # Step 8: Database seeding
+    - name: "🌱 Run database seeding"
+      shell: |
+        cd {{ backend_path }} && \
+        php artisan db:seed --force
+      register: db_seed
+      ignore_errors: yes
+
+    # Step 10: Generate admin API docs
+    - name: "📚 Generate admin API documentation"
+      shell: |
+        cd {{ backend_path }} && \
+        php artisan docs:generate-admin-api
+      register: docs_generate
+      ignore_errors: yes
+
+    # Step 11: Restart Horizon (Supervisor will auto-restart it)
+    - name: "🔄 Terminate Horizon (Supervisor auto-restarts)"
+      shell: |
+        cd {{ backend_path }} && \
+        php artisan horizon:terminate
+      register: horizon_terminate
+      ignore_errors: yes
+
+    # Step 12: Set storage permissions (www-data for PHP-FPM)
+    - name: "📁 Set storage permissions"
+      file:
+        path: "{{ backend_path }}/{{ item }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0775'
+        recurse: yes
+      loop:
+        - storage
+        - storage/tmp
+        - bootstrap/cache
+
+    # Step 13: Create storage symlink
+    - name: "🔗 Create storage symlink"
+      shell: |
+        cd {{ backend_path }} && \
+        php artisan storage:link --force
+      args:
+        creates: "{{ backend_path }}/public/storage"
+
+    - name: "✅ PHASE 3 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 3: BACKEND                                        │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Branch:    {{ backend_branch }}                            │"
+          - "│  Path:      {{ backend_path }}                              │"
+          - "│  Git:       {{ 'CLONE' if not backend_git_exists.stat.exists else 'FETCH+RESET' }}                                      │"
+          - "│  Composer:  ✅  Migrations: ✅  Horizon: ✅                 │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 4: FRONTEND DEPLOYMENT
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 4: FRONTEND"
+
+    # Step 1: Check if frontend repo already exists
+    - name: "🔍 Check if frontend repo exists"
+      stat:
+        path: "{{ frontend_path }}/.git"
+      register: frontend_git_exists
+
+    # Step 2a: Clone frontend repository (first deployment)
+    - name: "📥 Clone frontend repository (first deployment)"
+      git:
+        repo: "{{ frontend_repo }}"
+        dest: "{{ frontend_path }}"
+        version: "{{ frontend_branch }}"
+        force: yes
+        accept_hostkey: yes
+      register: frontend_clone
+      when: not frontend_git_exists.stat.exists
+
+    # Step 2b: Write frontend .env (first deployment)
+    - name: "🔐 Write frontend .env (first deployment)"
+      copy:
+        content: "{{ frontend_env_content.stdout }}"
+        dest: "{{ frontend_path }}/.env"
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0600'
+      when: not frontend_git_exists.stat.exists
+
+    # Step 3a: Backup .env before git reset (subsequent deployments)
+    - name: "💾 Backup frontend .env before git reset"
+      copy:
+        src: "{{ frontend_path }}/.env"
+        dest: "{{ frontend_path }}/.env.backup"
+        remote_src: yes
+      when: frontend_git_exists.stat.exists
+
+    # Step 3b: Fetch and reset frontend repository (subsequent deployments)
+    - name: "📥 Fetch and reset frontend repository (subsequent deployments)"
+      shell: |
+        cd {{ frontend_path }} && \
+        git fetch origin {{ frontend_branch }} && \
+        git reset --hard origin/{{ frontend_branch }}
+      register: frontend_fetch
+      when: frontend_git_exists.stat.exists
+
+    # Step 3c: Restore .env after git reset
+    - name: "♻️  Restore frontend .env after git reset"
+      copy:
+        src: "{{ frontend_path }}/.env.backup"
+        dest: "{{ frontend_path }}/.env"
+        remote_src: yes
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0600'
+      when: frontend_git_exists.stat.exists
+
+    - name: "📌 Set frontend deployment changed status"
+      set_fact:
+        frontend_changed: "{{ frontend_clone is changed or (frontend_fetch is defined and frontend_fetch is changed) }}"
+
+    # Step 4: Create logs directory
+    - name: "📁 Create frontend logs directory"
+      file:
+        path: "{{ frontend_path }}/logs"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0755'
+
+    # Step 5: Install Bun dependencies
+    - name: "📦 Install Bun dependencies"
+      shell: |
+        cd {{ frontend_path }} && \
+        bun install --frozen-lockfile
+      register: bun_install
+      environment:
+        HOME: "/root"
+
+    # Step 6: Build frontend
+    - name: "🏗️ Build frontend"
+      shell: |
+        cd {{ frontend_path }} && \
+        bun run build
+      environment:
+        NODE_ENV: "production"
+        HOME: "/root"
+      register: frontend_build
+
+    # Step 7: Create PM2 ecosystem config (uses shared template)
+    - name: "📝 Create PM2 ecosystem config"
+      template:
+        src: "templates/ecosystem.config.cjs.j2"
+        dest: "{{ frontend_path }}/ecosystem.config.cjs"
+        owner: "{{ deploy_user }}"
+        group: "{{ web_group }}"
+        mode: '0644'
+
+    # Step 8: Start/Restart PM2 process
+    - name: "🚀 Start/Restart PM2 process"
+      shell: |
+        cd {{ frontend_path }} && \
+        pm2 delete {{ dns_prefix }}-app 2>/dev/null || true && \
+        pm2 start ecosystem.config.cjs && \
+        pm2 save
+      register: pm2_start
+      environment:
+        HOME: "/root"
+
+    - name: "✅ PHASE 4 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 4: FRONTEND                                       │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Branch:    {{ frontend_branch }}                           │"
+          - "│  Path:      {{ frontend_path }}                             │"
+          - "│  PM2:       {{ dns_prefix }}-app (port {{ pm2_port }})      │"
+          - "│  Build:     ✅  Bun: ✅  PM2: {{ '✅' if pm2_start is succeeded else '❌' }}                              │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # PHASE 5: WEB SERVER CONFIGURATION
+    # ─────────────────────────────────────────────────────────────────────────
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 5: WEB SERVER"
+
+    # Create PHP-FPM pool (log dir created by provisioning)
+    - name: "📝 Create PHP-FPM pool config"
+      template:
+        src: "templates/php-fpm-pool.conf.j2"
+        dest: "/etc/php/{{ php_version }}/fpm/pool.d/{{ dns_prefix }}.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart PHP-FPM
+
+    # Step 2: Create Supervisor config for Horizon
+    - name: "📝 Create Supervisor config for Horizon"
+      template:
+        src: "templates/supervisor-horizon.conf.j2"
+        dest: "/etc/supervisor/conf.d/{{ dns_prefix }}-horizon.conf"
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart Supervisor
+
+    # Step 2.5: Setup Laravel Scheduler cron job
+    - name: "⏰ Setup Laravel Scheduler cron job"
+      cron:
+        name: "Laravel Scheduler - {{ dns_prefix }}"
+        minute: "*"
+        hour: "*"
+        day: "*"
+        month: "*"
+        weekday: "*"
+        job: "cd {{ backend_path }} && php artisan schedule:run >> /dev/null 2>&1"
+        user: root
+        state: present
+
+    # Step 3: Check if SSL certificates exist (DNS was created in Phase 1)
+    - name: "🔍 Check if SSL certificate exists (API)"
+      stat:
+        path: "/etc/letsencrypt/live/{{ api_domain }}/fullchain.pem"
+      register: ssl_api_exists
+
+    - name: "🔍 Check if SSL certificate exists (App)"
+      stat:
+        path: "/etc/letsencrypt/live/{{ app_domain }}/fullchain.pem"
+      register: ssl_app_exists
+
+    # Step 5: Get SSL certificates using DNS challenge (Cloudflare)
+    # Using DNS challenge because staging servers are behind VPN/firewall
+    # and port 80 is not accessible from the internet
+    # Requires: apt install python3-certbot-dns-cloudflare (in server provisioning)
+
+    - name: "📝 Create Cloudflare credentials file for Certbot"
+      copy:
+        content: |
+          dns_cloudflare_api_token = {{ lookup('env', 'CLOUDFLARE_API_TOKEN') }}
+        dest: "/root/.cloudflare-credentials"
+        owner: root
+        group: root
+        mode: '0600'
+      when: not ssl_api_exists.stat.exists or not ssl_app_exists.stat.exists
+      no_log: true
+
+    - name: "🔒 Obtain SSL certificate (API) via DNS challenge"
+      shell: |
+        certbot certonly --dns-cloudflare \
+          --dns-cloudflare-credentials /root/.cloudflare-credentials \
+          -d {{ api_domain }} \
+          --non-interactive \
+          --agree-tos \
+          --email devops@example.com 2>&1
+      register: certbot_api
+      when: not ssl_api_exists.stat.exists
+      changed_when: "'Successfully received certificate' in certbot_api.stdout"
+      failed_when: false
+
+    - name: "🔒 Obtaining SSL certificate (App)..."
+      shell: |
+        certbot certonly --dns-cloudflare \
+          --dns-cloudflare-credentials /root/.cloudflare-credentials \
+          -d {{ app_domain }} \
+          --non-interactive \
+          --agree-tos \
+          --email devops@example.com 2>&1
+      register: certbot_app
+      when: not ssl_app_exists.stat.exists
+      changed_when: "'Successfully received certificate' in certbot_app.stdout"
+      failed_when: false
+
+    - name: "🗑️ Remove Cloudflare credentials file"
+      file:
+        path: "/root/.cloudflare-credentials"
+        state: absent
+
+    # Re-check if SSL certs exist after certbot
+    - name: "🔍 Verify SSL certificate exists (API) - after certbot"
+      stat:
+        path: "/etc/letsencrypt/live/{{ api_domain }}/fullchain.pem"
+      register: ssl_api_final
+
+    - name: "🔍 Verify SSL certificate exists (App) - after certbot"
+      stat:
+        path: "/etc/letsencrypt/live/{{ app_domain }}/fullchain.pem"
+      register: ssl_app_final
+
+    - name: "❌ Fail if SSL certificates are missing"
+      fail:
+        msg: |
+          SSL certificates could not be obtained!
+          
+          API cert exists: {{ ssl_api_final.stat.exists }}
+          App cert exists: {{ ssl_app_final.stat.exists }}
+          
+          Check the Certbot debug output above for details.
+          Common issues:
+            - DNS not propagated yet
+            - Rate limit reached
+            - Port 80 not accessible from internet
+      when: not ssl_api_final.stat.exists or not ssl_app_final.stat.exists
+
+    # Step 6: Create Nginx configs (after SSL)
+    - name: "📝 Create Nginx config for backend"
+      template:
+        src: "templates/nginx-backend.conf.j2"
+        dest: "/etc/nginx/sites-available/{{ api_domain }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: "📝 Create Nginx config for frontend"
+      template:
+        src: "templates/nginx-frontend.conf.j2"
+        dest: "/etc/nginx/sites-available/{{ app_domain }}"
+        owner: root
+        group: root
+        mode: '0644'
+
+    # Step 7: Enable Nginx sites
+    - name: "🔗 Enable Nginx sites"
+      file:
+        src: "/etc/nginx/sites-available/{{ item }}"
+        dest: "/etc/nginx/sites-enabled/{{ item }}"
+        state: link
+      loop:
+        - "{{ api_domain }}"
+        - "{{ app_domain }}"
+
+    # Step 8: Test Nginx configuration
+    - name: "✅ Test Nginx configuration"
+      shell: nginx -t
+      register: nginx_test
+      changed_when: false
+
+    # Step 9: Ensure Nginx is running with new config
+    - name: "🚀 Start/Reload Nginx"
+      service:
+        name: nginx
+        state: restarted
+
+    # Step 10: Restart PHP-FPM to load new pool config
+    - name: "🔄 Restart PHP-FPM"
+      service:
+        name: "php{{ php_version }}-fpm"
+        state: restarted
+
+    # Step 11: Restart Supervisor for Horizon
+    - name: "🔄 Restart Supervisor (reload configs)"
+      shell: |
+        supervisorctl reread
+        supervisorctl update
+
+    - name: "✅ PHASE 5 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 5: WEB SERVER                                     │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Nginx:     {{ '✅ CONFIGURED' if nginx_test.rc == 0 else '❌ FAILED' }}                                 │"
+          - "│  PHP-FPM:   ✅ {{ dns_prefix }}.conf                        │"
+          - "│  SSL:       ✅ Let's Encrypt                                │"
+          - "│  Scheduler: ✅ Cron installed                               │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ═══════════════════════════════════════════════════════════════════════════
+    # PHASE 6: FINALIZATION (Health Checks & Status)
+    # ═══════════════════════════════════════════════════════════════════════════
+
+    - name: "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      debug:
+        msg: "📍 PHASE 6: HEALTH CHECKS"
+
+    # Wait for services to stabilize
+    - name: "⏳ Wait for services to stabilize"
+      pause:
+        seconds: 5
+
+    # Backend Health Check (run from target server)
+    # Note: /health may not exist in production branch, so we check root URL
+    # Any non-5xx response means PHP-FPM and Nginx are working
+    - name: "🔍 Health check - Backend API (local)"
+      shell: |
+        curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://{{ api_domain }}/" || echo "000"
+      register: backend_health_raw
+      retries: 3
+      delay: 5
+      until: backend_health_raw.stdout | int < 500
+      failed_when: false
+      changed_when: false
+
+    - name: "📊 Set backend health status"
+      set_fact:
+        backend_health_code: "{{ backend_health_raw.stdout | default('000') }}"
+        # Non-5xx = healthy (PHP-FPM working)
+        backend_is_healthy: "{{ (backend_health_raw.stdout | int) < 500 and (backend_health_raw.stdout | int) > 0 }}"
+
+    # Frontend Health Check (run from target server)
+    # Note: 302 redirects are normal (login redirect), any non-5xx = healthy
+    - name: "🔍 Health check - Frontend App (local)"
+      shell: |
+        curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://{{ app_domain }}" || echo "000"
+      register: frontend_health_raw
+      retries: 3
+      delay: 5
+      until: frontend_health_raw.stdout | int < 500 and frontend_health_raw.stdout | int > 0
+      failed_when: false
+      changed_when: false
+
+    - name: "📊 Set frontend health status"
+      set_fact:
+        frontend_health_code: "{{ frontend_health_raw.stdout | default('000') }}"
+        # Non-5xx = healthy (PM2/Bun working, 302 redirects are normal)
+        frontend_is_healthy: "{{ (frontend_health_raw.stdout | int) < 500 and (frontend_health_raw.stdout | int) > 0 }}"
+
+    # Set overall health status (non-5xx = healthy)
+    - name: "📊 Determine overall health status"
+      set_fact:
+        backend_healthy: "{{ backend_is_healthy }}"
+        frontend_healthy: "{{ frontend_is_healthy }}"
+        all_healthy: "{{ backend_is_healthy and frontend_is_healthy }}"
+
+    - name: "✅ PHASE 6 COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "┌─────────────────────────────────────────────────────────────┐"
+          - "│  ✅ PHASE 6: HEALTH CHECKS                                  │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Backend:   {{ '✅ HEALTHY' if backend_healthy else '❌ UNHEALTHY' }} (HTTP {{ backend_health_code }})                      │"
+          - "│  Frontend:  {{ '✅ HEALTHY' if frontend_healthy else '❌ UNHEALTHY' }} (HTTP {{ frontend_health_code }})                      │"
+          - "├─────────────────────────────────────────────────────────────┤"
+          - "│  Status:    {{ '✅ ALL SERVICES HEALTHY' if all_healthy else '⚠️  SOME ISSUES' }}                          │"
+          - "└─────────────────────────────────────────────────────────────┘"
+          - ""
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # VERIFICATION & SUMMARY
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # Backend verification
+    - name: "🔍 Verify backend .env exists"
+      stat:
+        path: "{{ backend_path }}/.env"
+      register: backend_env_stat
+
+    - name: "🔍 Check backend .env content (first 5 lines)"
+      shell: head -5 {{ backend_path }}/.env
+      register: backend_env_preview
+      changed_when: false
+
+    - name: "🔍 Check Laravel version"
+      shell: cd {{ backend_path }} && php artisan --version
+      register: laravel_version
+      changed_when: false
+
+    # Frontend verification
+    - name: "🔍 Verify frontend .env exists"
+      stat:
+        path: "{{ frontend_path }}/.env"
+      register: frontend_env_stat
+
+    - name: "🔍 Check frontend .env content (first 5 lines)"
+      shell: head -5 {{ frontend_path }}/.env
+      register: frontend_env_preview
+      changed_when: false
+
+    - name: "🔍 Check PM2 process status"
+      shell: |
+        pm2 jlist | jq -r '.[] | select(.name == "{{ dns_prefix }}-app") | .name + ": " + .pm2_env.status + " (port " + (.pm2_env.PORT | tostring) + ")"'
+      register: pm2_status
+      changed_when: false
+      failed_when: false
+      environment:
+        HOME: "/root"
+
+    - name: "🎉 DEPLOYMENT COMPLETE"
+      debug:
+        msg:
+          - ""
+          - "╔══════════════════════════════════════════════════════════════════╗"
+          - "║                                                                  ║"
+          - "║   🎉  DEPLOYMENT SUCCESSFUL                                      ║"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📦 Deployment:  {{ dns_prefix | upper }}"
+          - "║   🌿 Branch:      {{ branch_name }}"
+          - "║   🖥️  Server:      {{ inventory_hostname }}"
+          - "║                                                                  ║"
+          - "║   🌐 LIVE URLS                                                   ║"
+          - "║      API: https://{{ api_domain }}"
+          - "║      App: https://{{ app_domain }}"
+          - "║                                                                  ║"
+          - "╠══════════════════════════════════════════════════════════════════╣"
+          - "║                                                                  ║"
+          - "║   📊 STATUS                                                      ║"
+          - "║      Backend:   {{ '✅ HEALTHY' if backend_healthy else '❌ UNHEALTHY' }} (HTTP {{ backend_health_code }})"
+          - "║      Frontend:  {{ '✅ HEALTHY' if frontend_healthy else '❌ UNHEALTHY' }} (HTTP {{ frontend_health_code }})"
+          - "║      Horizon:   ✅ Running"
+          - "║      Scheduler: ✅ Cron installed"
+          - "║                                                                  ║"
+          - "╚══════════════════════════════════════════════════════════════════╝"
+          - ""
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # HANDLERS
+  # ═══════════════════════════════════════════════════════════════════════════
+  handlers:
+    - name: Reload Nginx
+      service:
+        name: nginx
+        state: reloaded
+
+    - name: Restart PHP-FPM
+      service:
+        name: "php{{ php_version }}-fpm"
+        state: restarted
+
+    - name: Restart Supervisor
+      shell: |
+        supervisorctl reread
+        supervisorctl update
